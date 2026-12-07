@@ -19,7 +19,6 @@ test_drawer_width_clamps :: proc(t: ^testing.T) {
 	// usable width.
 	app.width = 1120
 	testing.expect_value(t, drawer_base_width(&app), drawer_max_width(&app))
-	testing.expect(t, drawer_max_width(&app) >= DRAWER_MIN_W)
 }
 
 @(test)

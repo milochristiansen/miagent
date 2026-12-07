@@ -41,6 +41,13 @@ and the bundled `tgi-tools` skill):
 ./tests/skills_test.sh
 ```
 
+Run the bash tool smoke test (multi-line scripts, the `script` argument,
+exit codes, and attachments):
+
+```sh
+./tests/bash_test.sh
+```
+
 `scripts/preview.py out.png [cols] [rows]` prints a coarse ASCII preview and
 samples colors at normalized coordinates.
 
@@ -127,7 +134,7 @@ AGENTS.md         agent-facing development aids and this project map
 theme.json.example  default terminal colors/font, installed for users to copy to theme.json
 install.sh        dependency check, build, asset install, launchers, desktop entry, icons
 uninstall.sh      remove only the launcher symlinks and installed icons; leaves the config directory
-tests/            MCP bridge, Agent Skills, and install smoke tests + mock MCP servers
+tests/            bash, MCP bridge, Agent Skills, and install smoke tests + mock MCP servers
 scripts/
   bootstrap.sh    fetch + build pinned native dependencies
   preview.py      ASCII screenshot preview helper (dev aid)

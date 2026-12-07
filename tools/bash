@@ -1,9 +1,13 @@
 #!/bin/sh
-# TGI tool: run a shell command in a bubblewrap sandbox.
+# TGI tool: run a bash script in a bubblewrap sandbox.
 # SCHEMA  -> tool schema (JSON)
-# INVOKE  -> JSON args {"command": "..."} on stdin
+# INVOKE  -> JSON args {"script": "..."} on stdin
 #
-# The sandbox confines the command (bwrap flags below):
+# The script is passed to `bash -c`, so it may contain any number of
+# statements, functions, conditionals, loops, heredocs, and comments. A
+# multi-line script is preferred over a long `&&` chain.
+#
+# The sandbox confines the script (bwrap flags below):
 #   - the working directory is writable, and so are the global build caches
 #     of the common language toolchains: the XDG cache home always, and a
 #     list of per-language cache directories (or whatever MIAGENT_BASH_RW
@@ -12,18 +16,18 @@
 #     the sandbox is .miagent/tmp in the working directory: disk-backed and
 #     persistent across calls, rather than a fresh RAM-backed tmpfs. If that
 #     directory cannot be created, the tool falls back to a tmpfs.
-#   - --unshare-user + --uid/--gid: the command runs as the current
+#   - --unshare-user + --uid/--gid: the script runs as the current
 #     uid/gid (files it creates keep their real ownership) and all
 #     capabilities are dropped; setuid binaries can't escalate (no-new-
 #     privileges), and unmapped uids (e.g. root) appear as the overflow
 #     uid with no privileges.
 #   - --unshare-pid: host processes are invisible and unsignalable.
-#   - --die-with-parent: the sandboxed command is SIGKILLed when bwrap
+#   - --die-with-parent: the sandboxed script is SIGKILLed when bwrap
 #     (or bwrap's parent) dies, so the tool's shutdown signal kills the
 #     whole sandbox.
 #
 # The tool exec's bwrap, so the harness's signal reaches it directly, and
-# the command's exit code becomes the tool's exit code — the harness
+# the script's exit code becomes the tool's exit code — the harness
 # composes the failure message (exit code, stdout, stderr) from those
 # channels, so no markers or 2>&1 merging are needed.
 
@@ -32,16 +36,16 @@ case "$TGI_METHOD" in
     cat <<'EOF'
 {
   "name": "bash",
-  "description": "Run a shell command (bash -c) in a bubblewrap sandbox. Writable: the working directory, /tmp, and the global build caches of common language toolchains (the XDG cache home plus directories such as ~/.cargo, ~/.npm, and ~/.gradle); the rest of the filesystem, including most of $HOME, is read-only (dotfiles remain readable). Network is accessible. Runs as the current user with no privileges; host processes are invisible. On a non-zero exit, the result reports the exit code and the stdout and stderr channels separately. To return files to the model, write them into the directory named by $TGI_ATTACHMENT_DIR; images (JPEG, PNG, GIF, WebP), text files, and binary files are attached to the tool result.",
+  "description": "Run a bash script in a bubblewrap sandbox. Pass the script in `script`; the whole string is executed by `bash -c`, so it may contain any number of lines, statements, functions, conditionals, loops, pipelines, heredocs, and comments. Prefer a readable multi-line script over a long `&&` chain, and use `set -e` or `set -euo pipefail` when later lines should not run after a failure. Writable: the working directory, /tmp, and the global build caches of common language toolchains (the XDG cache home plus directories such as ~/.cargo, ~/.npm, and ~/.gradle); the rest of the filesystem, including most of $HOME, is read-only (dotfiles remain readable). Network is accessible. Runs as the current user with no privileges; host processes are invisible. On a non-zero exit, the result reports the exit code and the stdout and stderr channels separately. To return files to the model, write them into the directory named by $TGI_ATTACHMENT_DIR; images (JPEG, PNG, GIF, WebP), text files, and binary files are attached to the tool result.",
   "parameters": {
     "type": "object",
     "properties": {
-      "command": {
+      "script": {
         "type": "string",
-        "description": "Shell command to execute, passed to bash -c"
+        "description": "Bash script to execute. Use newlines (JSON \\n escapes) for separate statements; the string is passed to bash -c unchanged."
       }
     },
-    "required": ["command"]
+    "required": ["script"]
   }
 }
 EOF
@@ -54,9 +58,15 @@ EOF
       echo "jq not found in PATH" >&2
       exit 127
     fi
-    cmd=$(jq -r '.command // empty')
-    if [ -z "$cmd" ]; then
-      echo "missing or empty 'command' argument" >&2
+    args=$(cat)
+    if ! script=$(printf '%s' "$args" | jq -r '
+      if (.script | type) == "string" then .script else "" end
+    ' 2>/dev/null); then
+      echo "arguments are not valid JSON" >&2
+      exit 2
+    fi
+    if [ -z "$script" ]; then
+      echo "missing or empty 'script' argument" >&2
       exit 2
     fi
     if ! command -v bwrap >/dev/null 2>&1; then
@@ -83,10 +93,10 @@ EOF
     # re-creates it empty — the sandbox then cannot even chdir into its
     # own working directory. The cache binds follow /tmp, so a cache under
     # /tmp is re-bound into the sandbox, and they precede the working
-    # directory bind, so every writable path is in place when the command
+    # directory bind, so every writable path is in place when the script
     # runs.
-    export CMD
-    CMD="$cmd"
+    export SCRIPT
+    SCRIPT="$script"
     set -- bwrap \
       --die-with-parent \
       --unshare-user \
@@ -187,7 +197,7 @@ EOF
     set -- "$@" \
       --bind "$ROOT" "$ROOT" \
       --chdir "$ROOT" \
-      -- bash -c "$CMD"
+      -- bash -c "$SCRIPT"
     exec "$@"
     ;;
   *)

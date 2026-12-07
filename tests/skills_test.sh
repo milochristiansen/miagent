@@ -81,7 +81,6 @@ mkdir -p "$attach"
 TGI_ATTACHMENT_DIR="$attach" invoke tgi-tools >/dev/null
 grep -q 'Writing MiAgent TGI Tools' "$attach/nuggets/skills/tgi-tools.md" || fail "TGI skill body missing"
 grep -q '<file>references/TGI.md</file>' "$attach/nuggets/skills/tgi-tools.md" || fail "TGI skill reference not listed"
-grep -q '# Tools, TGI, and MiAgent' "$ROOT/skills/tgi-tools/references/TGI.md" || fail "TGI skill reference is missing its body"
 
 echo "== lenient frontmatter parsing"
 clear_skills

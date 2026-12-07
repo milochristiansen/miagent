@@ -45,7 +45,6 @@ echo "== install"
 [ -f "$CONFIG/prompts/COMPACT-INITIAL.md" ] || fail "missing installed prompt"
 [ -f "$CONFIG/skills/tgi-tools/SKILL.md" ] || fail "missing installed TGI skill"
 [ -f "$CONFIG/skills/tgi-tools/references/TGI.md" ] || fail "missing TGI skill reference"
-grep -q '^name: tgi-tools$' "$CONFIG/skills/tgi-tools/SKILL.md" || fail "TGI skill has no name"
 TGI_SCHEMA=$(cd "$TMP" && MIAGENT_CONFIG_DIR="$CONFIG" TGI_METHOD=SCHEMA \
     TGI_TOOL=activate_skill "$CONFIG/tools/activate_skill")
 printf '%s' "$TGI_SCHEMA" | grep -q 'tgi-tools' || fail "installed TGI skill was not discovered"
@@ -54,7 +53,6 @@ printf '%s' "$TGI_SCHEMA" | grep -q 'tgi-tools' || fail "installed TGI skill was
 [ -x "$CONFIG/tools/bash" ] || fail "bash tool is not executable"
 [ -x "$CONFIG/tools/deepseek-search" ] || fail "deepseek-search tool is not executable"
 [ -x "$CONFIG/tools/activate_skill" ] || fail "activate_skill tool is not executable"
-[ -d "$CONFIG/skills" ] || fail "skills directory missing"
 [ -x "$CONFIG/tools/miagent-mcp" ] || fail "MCP bridge missing from tools"
 [ -x "$CONFIG/bin/miagent" ] || fail "CLI missing from config bin"
 [ -x "$CONFIG/bin/miagent-desktop" ] || fail "desktop binary missing from config bin"

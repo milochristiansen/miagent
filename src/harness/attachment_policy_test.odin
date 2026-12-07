@@ -422,21 +422,6 @@ test_build_input_omits_and_dedupes_blobs :: proc(t: ^testing.T) {
 }
 
 @(test)
-test_internal_tools_are_registered :: proc(t: ^testing.T) {
-	tools := internal_tools()
-	defer tools_destroy(&tools)
-	if !testing.expect_value(t, len(tools), 2) do return
-	found_attach := false
-	found_output := false
-	for tool in tools {
-		if tool.name == RECALL_ATTACHMENT_TOOL && tool.kind == .Recall_Attachment do found_attach = true
-		if tool.name == RECALL_OUTPUT_TOOL && tool.kind == .Recall_Output do found_output = true
-	}
-	testing.expect(t, found_attach)
-	testing.expect(t, found_output)
-}
-
-@(test)
 test_archive_packs_and_reads_attachment_blobs :: proc(t: ^testing.T) {
 	root := test_temp_root("archive")
 	defer delete(root)

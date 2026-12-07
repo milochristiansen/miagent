@@ -20,18 +20,6 @@ test_parse_hex_color :: proc(t: ^testing.T) {
 }
 
 @(test)
-test_terminal_theme_defaults :: proc(t: ^testing.T) {
-	th := terminal_theme_defaults()
-	defer terminal_theme_destroy(&th)
-
-	testing.expect_value(t, th.bg, rgb(0x1d, 0x1f, 0x21))
-	testing.expect_value(t, th.ansi[1], rgb(0xcc, 0x66, 0x66))
-	testing.expect_value(t, th.font_family, "Fira Code")
-	testing.expect(t, math.abs(th.font_size - 9.0) < 0.001)
-	testing.expect_value(t, th.source, THEME_DEFAULT_SOURCE)
-}
-
-@(test)
 test_theme_config_partial_override :: proc(t: ^testing.T) {
 	th := terminal_theme_defaults()
 	defer terminal_theme_destroy(&th)

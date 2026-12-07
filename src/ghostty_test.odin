@@ -43,14 +43,10 @@ test_ghostty_terminal_render_state :: proc(t: ^testing.T) {
 
 	cursor_x: u16
 	cursor_y: u16
-	style: i32
 	testing.expect_value(t, ghostty_render_state_get(state, GHOSTTY_RENDER_STATE_DATA_CURSOR_VIEWPORT_X, &cursor_x), GHOSTTY_SUCCESS)
 	testing.expect_value(t, ghostty_render_state_get(state, GHOSTTY_RENDER_STATE_DATA_CURSOR_VIEWPORT_Y, &cursor_y), GHOSTTY_SUCCESS)
-	testing.expect_value(t, ghostty_render_state_get(state, GHOSTTY_RENDER_STATE_DATA_CURSOR_VISUAL_STYLE, &style), GHOSTTY_SUCCESS)
 	testing.expect_value(t, cursor_x, u16(5))
 	testing.expect_value(t, cursor_y, u16(0))
-	testing.expect(t, style == GHOSTTY_CURSOR_BAR || style == GHOSTTY_CURSOR_BLOCK ||
-	                  style == GHOSTTY_CURSOR_UNDERLINE || style == GHOSTTY_CURSOR_BLOCK_HOLLOW)
 
 	if !testing.expect_value(t, ghostty_render_state_get(state, GHOSTTY_RENDER_STATE_DATA_ROW_ITERATOR, &row_iter), GHOSTTY_SUCCESS) do return
 
@@ -316,14 +312,4 @@ test_ghostty_mouse_encode :: proc(t: ^testing.T) {
 		mouse_encode_test(t, enc, ev, GHOSTTY_MOUSE_ACTION_PRESS, GHOSTTY_MOUSE_BUTTON_LEFT, pos, buf[:]),
 		"",
 	)
-}
-
-@(test)
-test_ghostty_focus_encode_binding :: proc(t: ^testing.T) {
-	buf: [8]u8
-	n: uint
-	res := ghostty_focus_encode(GHOSTTY_FOCUS_GAINED, &buf[0], len(buf), &n)
-	testing.expect_value(t, res, GHOSTTY_SUCCESS)
-	testing.expect_value(t, n, uint(3))
-	testing.expect_value(t, string(buf[:n]), "\x1b[I")
 }

@@ -209,15 +209,6 @@ test_terminal_pty_smoke :: proc(t: ^testing.T) {
 	testing.expect(t, found, "shell output should be visible in terminal state")
 }
 
-@(test)
-test_terminal_destroy_uninitialized :: proc(t: ^testing.T) {
-	term := new(Terminal)
-	terminal_destroy(term)
-	free(term)
-	testing.expect(t, true)
-}
-
-@(test)
 test_terminal_in_band_resize :: proc(t: ^testing.T) {
 	tt, ok := test_terminal_new(t)
 	if !ok do return

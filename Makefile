@@ -120,6 +120,7 @@ test: all test-install
 	$(ODIN) test src/harness -extra-linker-flags:"-lcurl -lz"
 	$(ODIN) test src -extra-linker-flags:"$(LDFLAGS)"
 	./tests/skills_test.sh
+	./tests/bash_test.sh
 	./tests/mcp_test.sh
 
 test-install: all

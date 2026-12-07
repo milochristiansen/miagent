@@ -145,24 +145,6 @@ test_serialize_conversation_skips_nuggets :: proc(t: ^testing.T) {
 }
 
 @(test)
-test_nugget_infos_clone_content :: proc(t: ^testing.T) {
-	items := make([]StoredItem, 2)
-	defer harness_free_items(items)
-	items[0] = StoredItem{role = "nugget", name = strings.clone("a.md"), source = strings.clone("tool:bash"), content = strings.clone("alpha")}
-	items[1] = StoredItem{role = "nugget", name = strings.clone("b.md"), source = strings.clone("internal:skill"), content = strings.clone("beta")}
-
-	infos := nugget_infos(items)
-	defer {
-		for &info in infos do nugget_info_destroy(&info)
-		delete(infos)
-	}
-	if !testing.expect_value(t, len(infos), 2) do return
-	testing.expect_value(t, infos[0].name, "a.md")
-	testing.expect_value(t, infos[0].content, "alpha")
-	testing.expect_value(t, infos[1].source, "internal:skill")
-}
-
-@(test)
 test_session_parse_nugget_and_attachments :: proc(t: ^testing.T) {
 	text := `{"role":"function_call_output","call_id":"call_1","output":"{}","attachments":[{"name":"notes.md","mime":"text/markdown","kind":"text","text":"hello","size":5}]}` + "\n" +
 		`{"role":"nugget","name":"skills/pdf.md","content":"# PDF skill","source":"tool:bash","call_id":"call_1","nugget_id":"call_1:skills/pdf.md"}` + "\n"

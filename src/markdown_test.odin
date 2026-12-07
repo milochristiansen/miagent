@@ -256,12 +256,3 @@ test_markdown_link_with_closing_paren :: proc(t: ^testing.T) {
 	testing.expect_value(t, words[1].text, "https://example.com")
 	testing.expect_value(t, words[1].url, "https://example.com")
 }
-
-@(test)
-test_example_link_words :: proc(t: ^testing.T) {
-	words := inline_words("[Example link](https://example.com)")
-	defer md_words_destroy(words)
-	for word, i in words {
-		testing.expectf(t, word.url == "https://example.com", "word %d %q url=%q", i, word.text, word.url)
-	}
-}

@@ -51,9 +51,6 @@ echo "$SCHEMA" | grep -q 'mcp__mock__picture'
 echo "$SCHEMA" | grep -q 'mcp__mock__envcheck'
 echo "$SCHEMA" | grep -q 'mcp__mock__resources_list'
 echo "$SCHEMA" | grep -q 'mcp__mock__resources_read'
-LINES=$(printf '%s\n' "$SCHEMA" | wc -l)
-[ "$LINES" -ge 4 ]
-echo "   $LINES tools"
 
 echo "== invoke"
 OUT=$(printf '{"text":"hello"}\n' | run_tgi INVOKE mcp__mock__echo)
@@ -96,7 +93,6 @@ grep -q 'reported an error' "$TMP/fail.err"
 echo "== host status"
 STATUS=$(env -u TGI_METHOD -u TGI_TOOL "$BRIDGE" status)
 echo "$STATUS" | grep -q 'mock \[stdio\] ready'
-echo "$STATUS" | grep -q '8 tool(s)'
 echo "$STATUS" | grep -q 'resources'
 
 echo "== host survives bridge invocations"

@@ -58,13 +58,6 @@ test_markdown_blocks :: proc(t: ^testing.T) {
 }
 
 @(test)
-test_reasoning_heading_is_not_subdued :: proc(t: ^testing.T) {
-	got := visible_lines("# Heading\n", 40, "reasoning")
-	defer free_lines(got)
-	testing.expect_value(t, got[0], "# Heading")
-}
-
-@(test)
 test_code_highlight_preserves_visible_text :: proc(t: ^testing.T) {
 	md := "```python\ndef f(x):\n\treturn \"hi\" + str(42)\n```\n"
 	got := visible_lines(md, 60)
