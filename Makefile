@@ -42,6 +42,7 @@ CLI := $(BUILD)/miagent
 CODE_RUNTIME_DIR := code-runtime
 CODE_RUNTIME_LIB := $(CODE_RUNTIME_DIR)/lib/libps_runtime.a
 CODE_RUNTIME_SRC := $(wildcard $(CODE_RUNTIME_DIR)/src/*.rs) $(CODE_RUNTIME_DIR)/Cargo.toml $(CODE_RUNTIME_DIR)/Cargo.lock $(CODE_RUNTIME_DIR)/rust-toolchain.toml
+SHARED_SRC := $(wildcard shared/*/*.odin)
 
 PHONY := all run debug cli test test-install clean deps distclean install install-mcp uninstall code-runtime
 .PHONY: $(PHONY)
@@ -67,13 +68,13 @@ $(CODE_RUNTIME_LIB): $(CODE_RUNTIME_SRC)
 
 code-runtime: $(CODE_RUNTIME_LIB)
 
-$(BUILD)/miagent-desktop: $(ARCHIVE) $(HARNESS_LIB) $(MCP_LIB) $(wildcard src/*.odin) $(wildcard src/harness/*.odin) $(wildcard src/mcp/*.odin)
+$(BUILD)/miagent-desktop: $(ARCHIVE) $(HARNESS_LIB) $(MCP_LIB) $(wildcard src/*.odin) $(wildcard src/harness/*.odin) $(wildcard src/mcp/*.odin) $(SHARED_SRC)
 	$(ODIN) build src -out:$@ -extra-linker-flags:"$(LDFLAGS)"
 
-debug: ensure-deps $(ARCHIVE) $(HARNESS_LIB) $(MCP_LIB) $(wildcard src/*.odin) $(wildcard src/harness/*.odin) $(wildcard src/mcp/*.odin)
+debug: ensure-deps $(ARCHIVE) $(HARNESS_LIB) $(MCP_LIB) $(wildcard src/*.odin) $(wildcard src/harness/*.odin) $(wildcard src/mcp/*.odin) $(SHARED_SRC)
 	$(ODIN) build src -debug -out:$(BUILD)/miagent-desktop -extra-linker-flags:"$(LDFLAGS)"
 
-$(CLI): $(HARNESS_LIB) $(wildcard src/cli/*.odin) $(wildcard src/termark/*.odin) $(wildcard src/harness/*.odin)
+$(CLI): $(HARNESS_LIB) $(wildcard src/cli/*.odin) $(wildcard src/termark/*.odin) $(wildcard src/harness/*.odin) $(SHARED_SRC)
 	$(ODIN) build src/cli -out:$@ -extra-linker-flags:"-lpthread -lcurl -lz"
 
 cli: $(CLI)
@@ -116,10 +117,10 @@ $(MCP_LIB): $(MCP_SHIMS)
 	rm -f $@
 	ar rcs $@ $(MCP_SHIMS)
 
-$(MCP_BRIDGE): $(MCP_LIB) $(wildcard src/mcp/*.odin) $(wildcard src/mcptool/*.odin)
+$(MCP_BRIDGE): $(MCP_LIB) $(wildcard src/mcp/*.odin) $(wildcard src/mcptool/*.odin) $(SHARED_SRC)
 	$(ODIN) build src/mcptool -out:$@ -extra-linker-flags:"-lpthread -lcurl -lz"
 
-$(MCP_HOST): $(MCP_LIB) $(wildcard src/mcp/*.odin) $(wildcard src/host/*.odin)
+$(MCP_HOST): $(MCP_LIB) $(wildcard src/mcp/*.odin) $(wildcard src/host/*.odin) $(SHARED_SRC)
 	$(ODIN) build src/host -out:$@ -extra-linker-flags:"-lpthread -lcurl -lz"
 
 $(BUILD):
@@ -130,6 +131,7 @@ run: all
 
 test: all test-install $(CODE_RUNTIME_LIB)
 	$(ODIN) test code-runtime/odin -extra-linker-flags:"-lpthread -ldl -lm"
+	$(ODIN) test shared/ui -extra-linker-flags:"$(LDFLAGS)"
 	$(ODIN) test src/termark
 	$(ODIN) test src/harness -extra-linker-flags:"-lcurl -lz"
 	$(ODIN) test src -extra-linker-flags:"$(LDFLAGS)"

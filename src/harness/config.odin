@@ -9,8 +9,9 @@ import "core:os"
 import "core:path/filepath"
 import "core:strconv"
 import "core:strings"
+import shared_config "../../shared/config"
 
-CONFIG_DIR_ENV :: "MIAGENT_CONFIG_DIR"
+CONFIG_DIR_ENV :: shared_config.CONFIG_DIR_ENV
 SESSION_ENV :: "MIAGENT_SESSION"
 STATE_DIR :: ".miagent"
 PROMPTS_DIR :: "prompts"
@@ -311,19 +312,9 @@ parse_size_env :: proc(c: ^Config, key: string, fallback: i64) -> (i64, string) 
 }
 
 // config_dir_path resolves the installation configuration directory without
-// loading any dotenv file: MIAGENT_CONFIG_DIR when set, otherwise
-// $XDG_CONFIG_HOME/miagent or ~/.config/miagent. The GUI uses it for its own
-// gui.json, which lives beside the agent's .env.
-config_dir_path :: proc() -> string {
-	if dir, found := getenv(CONFIG_DIR_ENV); found && len(dir) > 0 {
-		return strings.clone(dir)
-	}
-	base, xdg_ok := getenv("XDG_CONFIG_HOME")
-	if !xdg_ok || len(base) == 0 || base[0] != '/' {
-		base = join_path(home_dir(), ".config")
-	}
-	return join_path(base, "miagent")
-}
+// loading any dotenv file. The shared implementation is used by the GUI theme
+// and by MiMail, which has no harness dependency.
+config_dir_path :: shared_config.config_dir_path
 
 // config_load loads configuration for the process's current directory.
 config_load :: proc() -> Config {

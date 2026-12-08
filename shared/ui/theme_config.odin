@@ -2,16 +2,23 @@
 // binary, so the GUI has a complete palette and font without reading another
 // application's configuration. An optional theme.json in the MiAgent
 // configuration directory (or MIAGENT_THEME) overrides any subset of them.
-package main
+package ui
 
 import "core:encoding/json"
 import "core:fmt"
 import "core:mem"
 import "core:os"
 import "core:strings"
-import "harness"
+import app_config "../config"
 
 Color :: [4]f32
+
+// Cursor shapes as encoded by libghostty-vt. These live in the shared theme so
+// theme.json parsing does not depend on the terminal bindings.
+CURSOR_BAR :: 0
+CURSOR_BLOCK :: 1
+CURSOR_UNDERLINE :: 2
+CURSOR_BLOCK_HOLLOW :: 3
 
 THEME_CONFIG_FILE :: "theme.json"
 THEME_CONFIG_ENV :: "MIAGENT_THEME"
@@ -77,7 +84,7 @@ terminal_theme_defaults :: proc(allocator := context.allocator) -> Terminal_Them
 		},
 		font_family = strings.clone("Fira Code", allocator),
 		font_size = 9.0,
-			cursor_style = GHOSTTY_CURSOR_BLOCK,
+			cursor_style = CURSOR_BLOCK,
 		cursor_blink = false,
 		source = strings.clone(THEME_DEFAULT_SOURCE, allocator),
 	}
@@ -162,11 +169,11 @@ Terminal_Theme_File :: struct {
 theme_config_path :: proc() -> string {
 	if p := os.get_env(THEME_CONFIG_ENV, context.temp_allocator); len(p) > 0 {
 		if os.is_absolute_path(p) do return strings.clone(p)
-		dir := harness.config_dir_path()
+		dir := app_config.config_dir_path()
 		defer delete(dir)
 		return fmt.aprintf("%s/%s", dir, p)
 	}
-	dir := harness.config_dir_path()
+	dir := app_config.config_dir_path()
 	defer delete(dir)
 	return fmt.aprintf("%s/%s", dir, THEME_CONFIG_FILE)
 }
@@ -265,10 +272,10 @@ theme_config_apply_json :: proc(t: ^Terminal_Theme, data, path: string, allocato
 	theme_apply_string(&t.font_emoji, f.font_emoji, allocator)
 	if len(f.cursor_style) > 0 {
 		switch strings.to_lower(strings.trim_space(f.cursor_style), allocator) {
-		case "bar": t.cursor_style = GHOSTTY_CURSOR_BAR
-		case "block": t.cursor_style = GHOSTTY_CURSOR_BLOCK
-		case "underline": t.cursor_style = GHOSTTY_CURSOR_UNDERLINE
-		case "hollow", "block_hollow": t.cursor_style = GHOSTTY_CURSOR_BLOCK_HOLLOW
+		case "bar": t.cursor_style = CURSOR_BAR
+		case "block": t.cursor_style = CURSOR_BLOCK
+		case "underline": t.cursor_style = CURSOR_UNDERLINE
+		case "hollow", "block_hollow": t.cursor_style = CURSOR_BLOCK_HOLLOW
 		case:
 			theme_append_note(&note, fmt.tprintf("%s: cursor_style must be bar, block, underline, or hollow", path))
 		}
@@ -446,7 +453,7 @@ FONT_EMOJI_NAMES := [?]string{
 theme_emoji_font_path :: proc(t: Terminal_Theme, allocator := context.temp_allocator) -> string {
 	if len(t.font_emoji) > 0 && os.exists(t.font_emoji) do return t.font_emoji
 
-	dir := harness.config_dir_path()
+	dir := app_config.config_dir_path()
 	defer delete(dir)
 	bundled := fmt.tprintf("%s/fonts/NotoEmoji-Regular.ttf", dir)
 	if os.exists(bundled) do return bundled

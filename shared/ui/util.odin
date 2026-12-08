@@ -1,4 +1,4 @@
-package main
+package ui
 
 import "core:strings"
 import "core:unicode/utf8"
@@ -32,10 +32,6 @@ pack_color :: proc(r, g, b, a: f32) -> ImU32 {
 
 color_eq :: proc(a, b: Color) -> bool {
 	return a[0] == b[0] && a[1] == b[1] && a[2] == b[2] && a[3] == b[3]
-}
-
-color_from_ghostty :: proc(c: GhosttyColorRgb) -> Color {
-	return rgb(c.r, c.g, c.b)
 }
 
 cstr :: proc(s: string) -> cstring {

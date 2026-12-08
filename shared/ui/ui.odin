@@ -1,5 +1,5 @@
 // Small immediate-mode drawing helpers on top of the ImGui draw list.
-package main
+package ui
 
 import "core:fmt"
 import "core:math"

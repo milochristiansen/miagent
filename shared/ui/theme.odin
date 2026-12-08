@@ -1,6 +1,6 @@
 // The UI palette, derived from the terminal theme so the app and the embedded
 // shells agree on every color.
-package main
+package ui
 
 
 

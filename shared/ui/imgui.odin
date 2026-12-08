@@ -4,7 +4,7 @@
 //
 // Everything lives in a single merged static archive built by `make deps`
 // (see Makefile) so link order never matters.
-package main
+package ui
 
 ImVec2 :: struct {
 	x, y: f32,
@@ -37,7 +37,7 @@ Mi_Input_Event :: struct {
 	analog: f32,
 }
 
-foreign import cimgui "../build/libmiagent.a"
+foreign import cimgui "../../build/libmiagent.a"
 
 @(default_calling_convention = "c")
 foreign cimgui {
