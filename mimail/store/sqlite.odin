@@ -29,6 +29,7 @@ foreign mimail {
 	mm_bind_text :: proc(stmt: rawptr, index: i32, text: cstring, len: i32) -> i32 ---
 	mm_bind_i64 :: proc(stmt: rawptr, index: i32, value: i64) -> i32 ---
 	mm_bind_null :: proc(stmt: rawptr, index: i32) -> i32 ---
+	mm_bind_double :: proc(stmt: rawptr, index: i32, value: f64) -> i32 ---
 	mm_step :: proc(stmt: rawptr) -> i32 ---
 	mm_column_text :: proc(stmt: rawptr, column: i32) -> cstring ---
 	mm_column_i64 :: proc(stmt: rawptr, column: i32) -> i64 ---
@@ -105,6 +106,10 @@ stmt_bind_i64 :: proc(stmt: Stmt, index: int, value: i64) {
 
 stmt_bind_null :: proc(stmt: Stmt, index: int) {
 	mm_bind_null(stmt.ptr, i32(index))
+}
+
+stmt_bind_f64 :: proc(stmt: Stmt, index: int, value: f32) {
+	mm_bind_double(stmt.ptr, i32(index), f64(value))
 }
 
 stmt_step :: proc(stmt: Stmt) -> i32 {

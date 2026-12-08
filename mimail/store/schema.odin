@@ -312,3 +312,27 @@ CREATE TABLE IF NOT EXISTS rule_versions (
 CREATE INDEX IF NOT EXISTS rule_versions_rule ON rule_versions(rule_id, version DESC);
 PRAGMA user_version = 4;
 `
+
+// V5 stores deterministic triage facts alongside the model decision.
+SCHEMA_V5 :: `
+CREATE TABLE IF NOT EXISTS decision_facts (
+  message_id  INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+  facts_json  TEXT NOT NULL,
+  computed_at INTEGER NOT NULL
+);
+PRAGMA user_version = 5;
+`
+
+// V6 records model token usage for daily budgets and observability.
+SCHEMA_V6 :: `
+CREATE TABLE IF NOT EXISTS model_usage (
+  id            INTEGER PRIMARY KEY,
+  at            INTEGER NOT NULL,
+  purpose       TEXT NOT NULL,
+  model         TEXT,
+  input_tokens  INTEGER NOT NULL DEFAULT 0,
+  output_tokens INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS model_usage_at ON model_usage(at);
+PRAGMA user_version = 6;
+`

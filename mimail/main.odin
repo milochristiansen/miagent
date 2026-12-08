@@ -13,12 +13,14 @@ import glfw "vendor:glfw"
 import gl "vendor:OpenGL"
 import markdown "../shared/markdown"
 import ui "../shared/ui"
+import brief "./brief"
 import ingest "./ingest"
 import mailconfig "./config"
 import rules "./rules"
 import notify "./notify"
 import quickrule "./quickrule"
 import store "./store"
+import triage "./triage"
 
 WIN_W :: i32(1440)
 WIN_H :: i32(900)
@@ -53,6 +55,7 @@ NAV := [?]Nav_Item{
 }
 
 Ui_Message :: struct {
+	id:      i64,
 	sender:  string,
 	address: string,
 	subject: string,
@@ -363,10 +366,16 @@ Mimail_App :: struct {
 	notifications: []store.Notification_Row,
 	mail_config: mailconfig.Mail_Config,
 	settings:    Settings_Editor,
+	data_dir:    string,
+	account_name: string,
+	brief_body:  string,
+	brief_model: string,
+	brief_note:  string,
 }
 
 ui_message_clone :: proc(m: Ui_Message) -> Ui_Message {
 	return Ui_Message{
+		id = m.id,
 		sender = strings.clone(m.sender),
 		address = strings.clone(m.address),
 		subject = strings.clone(m.subject),
@@ -478,6 +487,13 @@ load_messages :: proc(app: ^Mimail_App) {
 			delete(aerr)
 		} else {
 			app.account_id = account
+			if account_row, found, aerr := store.store_get_account(&app.db, account); len(aerr) == 0 && found {
+				delete(app.account_name)
+				app.account_name = strings.clone(account_row.display_name)
+				store.account_row_destroy(&account_row)
+			} else if len(aerr) > 0 {
+				delete(aerr)
+			}
 			rows, ierr := store.store_inbox(&app.db, account, 100)
 			defer store.message_rows_destroy(&rows)
 			if len(ierr) == 0 {
@@ -486,6 +502,7 @@ load_messages :: proc(app: ^Mimail_App) {
 					// themselves are freed by message_rows_destroy below.
 					name, address := parse_sender(row.from_json)
 					append(&app.messages, Ui_Message{
+						id = row.id,
 						sender = name,
 						address = address,
 						subject = strings.clone(row.subject),
@@ -662,9 +679,110 @@ draw_notifications :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 	}
 }
 
+load_daily_brief :: proc(app: ^Mimail_App) {
+	if len(app.brief_body) > 0 {
+		delete(app.brief_body)
+		delete(app.brief_model)
+		app.brief_body = ""
+		app.brief_model = ""
+	}
+	if !app.store_ready do return
+	body, model, found, err := brief.cached(&app.db)
+	if len(err) > 0 {
+		fmt.eprintln("mimail brief:", err)
+		delete(err)
+		delete(body)
+		delete(model)
+		return
+	}
+	if found {
+		app.brief_body = body
+		app.brief_model = model
+	} else {
+		delete(body)
+		delete(model)
+	}
+}
+
+generate_daily_brief :: proc(app: ^Mimail_App) {
+	name := len(app.account_name) > 0 ? app.account_name : "there"
+	body, model, err := brief.generate_and_save(&app.db, app.account_id, name, app.data_dir)
+	if len(err) > 0 {
+		delete(app.brief_note)
+		app.brief_note = err
+		return
+	}
+	delete(app.brief_body)
+	delete(app.brief_model)
+	app.brief_body = body
+	app.brief_model = model
+	delete(app.brief_note)
+	app.brief_note = strings.clone("Brief generated.")
+}
+
+run_model_triage :: proc(app: ^Mimail_App) {
+	report := triage.classify(&app.db, app.account_id, app.data_dir, 20)
+	delete(app.brief_note)
+	if len(report.err) > 0 {
+		app.brief_note = report.err
+	} else {
+		app.brief_note = fmt.aprintf("Triage: %d applied, %d low confidence, %d skipped, %d invalid (of %d)",
+			report.applied, report.low_confidence, report.skipped, report.invalid, report.candidates)
+	}
+	load_messages(app)
+}
+
+draw_daily :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
+	th := app.th
+	f := app.f
+	x := RAIL_W
+	w := app.width - x
+	h := app.height
+	ui.panel(list, ui.rect(x, 0, w, h), th.bg, 0)
+	ui.text_font(list, f.ui, 24, x + 28, 20, th.fg, "Daily")
+	ui.text_font(list, f.ui, SMALL_PX, x + 28, 54, th.fg_faint,
+		"Deterministic cards from SQLite, with optional model prose.")
+
+	if ui.button(list, ui.zstr("##daily-generate"), ui.rect(x + w - 320, 20, 150, 28), "Generate brief", f.ui, 11.5,
+		th.fg, th.bg_raised, th.bg_hover, th.bg_active, 6, th.border_soft) {
+		generate_daily_brief(app)
+	}
+	if ui.button(list, ui.zstr("##daily-triage"), ui.rect(x + w - 160, 20, 140, 28), "Run model triage", f.ui, 11.5,
+		th.fg, th.bg_raised, th.bg_hover, th.bg_active, 6, th.border_soft) {
+		run_model_triage(app)
+	}
+	if len(app.brief_note) > 0 {
+		ui.text_font(list, f.ui, 11, x + 28, 82, th.fg_dim, app.brief_note)
+	}
+
+	if len(app.brief_body) == 0 {
+		ui.text_font(list, f.ui, 14, x + 28, 116, th.fg_dim,
+			"No brief yet. Generate one after ingest and triage.")
+		return
+	}
+	if len(app.brief_model) > 0 {
+		ui.text_font(list, f.ui, TINY_PX, x + w - 170, 58, th.fg_faint, fmt.tprintf("prose: %s", app.brief_model))
+	}
+	_ = markdown.draw_markdown(list, f.ui, f.mono, 14.5, x + 28, 108, w - 56, th, app.brief_body, th.fg)
+}
+
+rule_source_text :: proc(rule: store.Rule_Row) -> string {
+	return len(rule.source) > 0 ? rule.source : rule.definition
+}
+
 source_excerpt :: proc(source: string) -> string {
 	if idx := strings.index_byte(source, '\n'); idx >= 0 do return source[:idx]
 	return source
+}
+
+next_priority :: proc(priority: string) -> string {
+	switch priority {
+	case "urgent": return "high"
+	case "high": return "normal"
+	case "normal": return "low"
+	case "low": return "noise"
+	}
+	return "urgent"
 }
 
 priority_color :: proc(th: ui.Theme, priority: string) -> ui.Color {
@@ -837,6 +955,17 @@ draw_reader :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 		pill_x := x + w - label_w - 42
 		ui.pill(list, pill_x, 74, 20, msg.priority, f.ui, 11,
 			col, ui.alpha(col, 0.14), ui.alpha(col, 0.35))
+		pill_rect := ui.rect(pill_x, 74, label_w + 18, 20)
+		if ui.hit(ui.zstr(fmt.tprintf("##priority-%d", app.selected)), pill_rect) {
+			next := next_priority(msg.priority)
+			if err := store.store_set_user_priority(&app.db, msg.id, next, "user override"); len(err) > 0 {
+				fmt.eprintln("mimail priority:", err)
+				delete(err)
+			} else {
+				load_messages(app)
+			}
+			return
+		}
 		why_rect := ui.rect(pill_x - 54, 74, 46, 20)
 		if ui.button(list, ui.zstr(fmt.tprintf("##why-%d", app.selected)), why_rect, "Why?", f.ui, 10.5,
 			th.fg_dim, th.bg_raised, th.bg_hover, th.bg_active, 5, th.border_soft) {
@@ -873,6 +1002,8 @@ draw_reader :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 			fmt.tprintf("%s · %s", msg.priority, len(msg.priority_source) > 0 ? msg.priority_source : "unknown source"))
 		reason := len(msg.priority_reason) > 0 ? msg.priority_reason : "No reason recorded."
 		ui.text_wrapped(list, f.ui, 11.5, card.x + 14, card.y + 54, card.w - 28, th.fg_dim, reason)
+		ui.text_font(list, f.ui, 10, card.x + 14, card.y + card.h - 24, th.fg_faint,
+			"Click the priority chip to override; user overrides are not reclassified.")
 	}
 }
 
@@ -1102,7 +1233,7 @@ draw_rules :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 			auth_col, ui.alpha(auth_col, 0.12), ui.alpha(auth_col, 0.28))
 		ui.text_font(list, f.ui, TINY_PX, row.x + row.w - 54, row.y + 17,
 			rule.enabled ? th.green : th.fg_faint, rule.enabled ? "on" : "off")
-		ui.text_elided(list, f.mono, 10.5, row.x + 14, row.y + 38, row.w - 100, th.fg_dim, source_excerpt(rule.source))
+		ui.text_elided(list, f.mono, 10.5, row.x + 14, row.y + 38, row.w - 100, th.fg_dim, source_excerpt(rule_source_text(rule)))
 		ui.text_font(list, f.ui, TINY_PX, row.x + 14, row.y + 58, th.fg_faint,
 			fmt.tprintf("%s · v%d · %s · runs %d · hits %d · err %d",
 				rule.author, rule.version, rule.trigger, rule.runs, rule.matches, rule.errors))
@@ -1159,7 +1290,7 @@ draw_rules :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 	}
 	ui.rule(list, dx, dx + dw, 104, th.border_soft)
 
-	lines := strings.split(rule.source, "\n")
+	lines := strings.split(rule_source_text(rule^), "\n")
 	defer delete(lines)
 	cy := f32(116)
 	for line, i in lines {
@@ -1259,7 +1390,9 @@ mimail_frame :: proc(app: ^Mimail_App) {
 		draw_activity(app, list)
 	case .Settings:
 		draw_settings(app, list)
-	case .Daily, .Agent:
+	case .Daily:
+		draw_daily(app, list)
+	case .Agent:
 		draw_placeholder(app, list)
 	}
 	draw_notifications(app, list)
@@ -1362,6 +1495,8 @@ main :: proc() {
 		home, _ := os.user_home_dir(context.temp_allocator)
 		data_dir = fmt.tprintf("%s/.local/share/mimail", home)
 	}
+	if len(data_dir) == 0 do data_dir = "."
+	app.data_dir = strings.clone(data_dir)
 	if !os.exists(data_dir) {
 		if err := os.make_directory_all(data_dir); err != nil {
 			fmt.eprintln("mimail data dir:", err)
@@ -1468,6 +1603,22 @@ main :: proc() {
 	load_rules(&app)
 	load_events(&app)
 	load_notifications(&app)
+	load_daily_brief(&app)
+	if len(os.get_env("MIMAIL_BRIEF", context.temp_allocator)) > 0 && app.store_ready {
+		name := len(app.account_name) > 0 ? app.account_name : "there"
+		body, berr := brief.generate_deterministic(&app.db, app.account_id, name)
+		if len(berr) == 0 {
+			hash := brief.input_hash(body)
+			date := brief.local_date()
+			_ = store.store_save_brief(&app.db, date, "all", body, "", hash)
+			delete(date)
+			delete(hash)
+			delete(body)
+			load_daily_brief(&app)
+		} else {
+			delete(berr)
+		}
+	}
 	if len(os.get_env("MIMAIL_WHY", context.temp_allocator)) > 0 do app.why_open = true
 	if len(os.get_env("MIMAIL_QUICK", context.temp_allocator)) > 0 {
 		app.view = .Rules
@@ -1482,6 +1633,11 @@ main :: proc() {
 		quick_editor_destroy(&app.quick)
 		settings_editor_destroy(&app.settings)
 		mailconfig.destroy(&app.mail_config)
+		delete(app.data_dir)
+		delete(app.account_name)
+		delete(app.brief_body)
+		delete(app.brief_model)
+		delete(app.brief_note)
 		if app.store_ready do store.store_close(&app.db)
 	}
 

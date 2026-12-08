@@ -46,6 +46,12 @@ Open MiMail on a specific view (`daily`, `mail`, `agent`, `rules`, `activity`, `
 
 ```sh
 MIMAIL_DATA_DIR=/tmp/mimail-data MIMAIL_VIEW=rules ./build/mimail
+MIMAIL_DATA_DIR=/tmp/mimail-data MIMAIL_VIEW=daily MIMAIL_BRIEF=1 ./build/mimail
+```
+
+Model triage/brief overrides:
+```sh
+MIMAIL_TRIAGE_MODEL=... MIMAIL_BRIEF_MODEL=... MIMAIL_DAILY_TOKEN_BUDGET=500000 ./build/mimail
 ```
 
 Open one shell drawer at launch (handy with `MIAGENT_SCREENSHOT`):
@@ -179,7 +185,7 @@ mimail/           MiMail mail frontend (M1 shell) + planning handoff
   main.odin       three-pane inbox/ui shell over shared ui + markdown
   sqlite.c        minimal SQLite C shim (Odin has no stdlib binding)
   archive.c       zstd compression + flock shim for the archive
-  store/          package `store`: schema, SQLite, mail rows, FTS, agent events/undo, notifications
+  store/          package `store`: schema, SQLite, mail rows, FTS, agent events/undo, notifications, model usage
   maildir/        package `maildir`: new/cur enumeration, stat, SHA-256
   mime/           package `mime`: tolerant headers/multipart/QP/base64/HTML-to-text
   ingest/         package `ingest`: Maildir -> MIME -> raw copy -> SQLite -> archive
@@ -189,6 +195,8 @@ mimail/           MiMail mail frontend (M1 shell) + planning handoff
   quickrule/      package `quickrule`: JSON condition/action vocabulary -> psychoscript
   notify/         package `notify`: notify-send bridge + quiet-hours policy
   config/         package `mailconfig`: mail-specific config.json load/save
+  triage/         package `triage`: deterministic facts + tool-less model classifier
+  brief/          package `brief`: deterministic daily brief + optional model prose
   PLAN.md         product/technical plan
   DECISIONS.md    decision log
   MIGRATION.md    target layout and phased move checklist

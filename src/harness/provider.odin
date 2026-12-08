@@ -1413,3 +1413,31 @@ cmd_models :: proc(h: ^Harness) -> string {
 	h_emit_note(h, text)
 	return ""
 }
+
+// Completion_Result is the non-streaming model call shared with sibling
+// frontends such as MiMail's classifier and daily brief.
+Completion_Result :: struct {
+	text:  string,
+	usage: Usage,
+	err:   string,
+}
+
+// harness_complete_in loads the shared model configuration rooted at
+// project_dir, optionally overrides the model, and performs one non-streaming
+// completion. It does not start a worker or touch sessions.
+harness_complete_in :: proc(project_dir, model, system, prompt: string, max_tokens: int) -> Completion_Result {
+	cfg := config_load_for(project_dir)
+	defer config_destroy(&cfg)
+	if len(model) > 0 {
+		delete(cfg.model)
+		cfg.model = strings.clone(model)
+	}
+	h: Harness
+	h.config = cfg
+	text, usage, err := summarize(&h, system, prompt, max_tokens)
+	return Completion_Result{text = text, usage = usage, err = err}
+}
+
+harness_complete :: proc(system, prompt: string, max_tokens: int) -> Completion_Result {
+	return harness_complete_in(".", "", system, prompt, max_tokens)
+}

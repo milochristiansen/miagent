@@ -91,6 +91,10 @@ int mm_bind_null(mm_stmt *stmt, int index) {
   return sqlite3_bind_null(stmt, index);
 }
 
+int mm_bind_double(mm_stmt *stmt, int index, double value) {
+  return sqlite3_bind_double(stmt, index, value);
+}
+
 int mm_step(mm_stmt *stmt) {
   return sqlite3_step(stmt);
 }

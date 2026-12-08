@@ -105,6 +105,14 @@ store_open :: proc(path: string) -> (store: Store, err: string) {
 		store_close(&store)
 		return {}, fmt.aprintf("applying schema v4: %s", e)
 	}
+	if e := db_exec(store.db, SCHEMA_V5); len(e) > 0 {
+		store_close(&store)
+		return {}, fmt.aprintf("applying schema v5: %s", e)
+	}
+	if e := db_exec(store.db, SCHEMA_V6); len(e) > 0 {
+		store_close(&store)
+		return {}, fmt.aprintf("applying schema v6: %s", e)
+	}
 	return store, ""
 }
 
@@ -1544,4 +1552,251 @@ store_restore_rule_version :: proc(store: ^Store, rule_id: string, version: int)
 		return store_upsert_rule(store, row)
 	}
 	return "rule version not found"
+}
+
+store_save_facts :: proc(store: ^Store, message_id: i64, facts_json: string, at: i64) -> string {
+	stmt, err := stmt_prepare(store.db, `
+		INSERT INTO decision_facts(message_id, facts_json, computed_at) VALUES (?, ?, ?)
+		ON CONFLICT(message_id) DO UPDATE SET facts_json = excluded.facts_json, computed_at = excluded.computed_at`)
+	if len(err) > 0 do return err
+	defer stmt_finalize(&stmt)
+	stmt_bind_i64(stmt, 1, message_id)
+	stmt_bind_text(stmt, 2, facts_json)
+	stmt_bind_i64(stmt, 3, at)
+	if rc := stmt_step(stmt); rc != SQLITE_DONE do return db_errmsg(store.db)
+	return ""
+}
+
+store_get_facts :: proc(store: ^Store, message_id: i64) -> (facts_json: string, found: bool, err: string) {
+	stmt, prep_err := stmt_prepare(store.db, `SELECT facts_json FROM decision_facts WHERE message_id = ?`)
+	if len(prep_err) > 0 do return "", false, prep_err
+	defer stmt_finalize(&stmt)
+	stmt_bind_i64(stmt, 1, message_id)
+	rc := stmt_step(stmt)
+	if rc == SQLITE_DONE do return "", false, ""
+	if rc != SQLITE_ROW do return "", false, db_errmsg(store.db)
+	return stmt_column_text(stmt, 0), true, ""
+}
+
+// store_set_model_decision writes the full classifier result. User-locked and
+// script-sourced decisions are preserved by the caller's merge check.
+store_set_model_decision :: proc(
+	store: ^Store,
+	message_id: i64,
+	priority, category: string,
+	needs_action: bool,
+	summary, reason, model: string,
+	confidence: f32,
+) -> string {
+	stmt, err := stmt_prepare(store.db, `
+		INSERT INTO decisions
+			(message_id, priority, category, needs_action, summary, reason, confidence,
+			 source, model, input_hash, decided_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, 'model', ?, ?, ?)
+		ON CONFLICT(message_id) DO UPDATE SET
+			priority = excluded.priority,
+			category = excluded.category,
+			needs_action = excluded.needs_action,
+			summary = excluded.summary,
+			reason = excluded.reason,
+			confidence = excluded.confidence,
+			source = 'model',
+			model = excluded.model,
+			input_hash = excluded.input_hash,
+			decided_at = excluded.decided_at
+		WHERE decisions.user_locked = 0 AND decisions.source <> 'script'`)
+	if len(err) > 0 do return err
+	defer stmt_finalize(&stmt)
+	stmt_bind_i64(stmt, 1, message_id)
+	stmt_bind_text(stmt, 2, priority)
+	stmt_bind_text(stmt, 3, category)
+	stmt_bind_i64(stmt, 4, needs_action ? 1 : 0)
+	stmt_bind_text(stmt, 5, summary)
+	stmt_bind_text(stmt, 6, reason)
+	stmt_bind_f64(stmt, 7, confidence)
+	stmt_bind_text(stmt, 8, model)
+	stmt_bind_text(stmt, 9, fmt.tprintf("msg:%d", message_id))
+	stmt_bind_i64(stmt, 10, time_to_now())
+	if rc := stmt_step(stmt); rc != SQLITE_DONE do return db_errmsg(store.db)
+	return ""
+}
+
+store_decision_source :: proc(store: ^Store, message_id: i64) -> (source: string, found: bool, err: string) {
+	stmt, prep_err := stmt_prepare(store.db, `SELECT source FROM decisions WHERE message_id = ?`)
+	if len(prep_err) > 0 do return "", false, prep_err
+	defer stmt_finalize(&stmt)
+	stmt_bind_i64(stmt, 1, message_id)
+	rc := stmt_step(stmt)
+	if rc == SQLITE_DONE do return "", false, ""
+	if rc != SQLITE_ROW do return "", false, db_errmsg(store.db)
+	return stmt_column_text(stmt, 0), true, ""
+}
+
+Brief_Item :: struct {
+	id:          i64,
+	subject:     string,
+	priority:    string,
+	summary:     string,
+	reason:      string,
+	received_at: i64,
+	needs_action: bool,
+}
+
+brief_item_destroy :: proc(b: ^Brief_Item) {
+	delete(b.subject)
+	delete(b.priority)
+	delete(b.summary)
+	delete(b.reason)
+	b^ = {}
+}
+
+brief_items_destroy :: proc(items: ^[]Brief_Item) {
+	for &b in items^ do brief_item_destroy(&b)
+	delete(items^)
+	items^ = nil
+}
+
+store_brief_items :: proc(store: ^Store, account_id: i64, limit := 40) -> (items: []Brief_Item, err: string) {
+	stmt, prep_err := stmt_prepare(store.db, `
+		SELECT m.id, m.subject, d.priority, COALESCE(d.summary, ''), COALESCE(d.reason, ''),
+		       m.received_at, d.needs_action
+		FROM messages m JOIN decisions d ON d.message_id = m.id
+		WHERE m.account_id = ? AND m.is_trashed = 0 AND d.priority <> 'noise'
+		ORDER BY CASE d.priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 ELSE 2 END,
+		         m.received_at DESC
+		LIMIT ?`)
+	if len(prep_err) > 0 do return nil, prep_err
+	defer stmt_finalize(&stmt)
+	stmt_bind_i64(stmt, 1, account_id)
+	stmt_bind_i64(stmt, 2, i64(limit))
+	out := make([dynamic]Brief_Item, 0, 16)
+	for {
+		rc := stmt_step(stmt)
+		if rc == SQLITE_DONE do break
+		if rc != SQLITE_ROW do return nil, db_errmsg(store.db)
+		append(&out, Brief_Item{
+			id = stmt_column_i64(stmt, 0),
+			subject = stmt_column_text(stmt, 1),
+			priority = stmt_column_text(stmt, 2),
+			summary = stmt_column_text(stmt, 3),
+			reason = stmt_column_text(stmt, 4),
+			received_at = stmt_column_i64(stmt, 5),
+			needs_action = stmt_column_i64(stmt, 6) != 0,
+		})
+	}
+	return out[:], ""
+}
+
+store_get_brief :: proc(store: ^Store, local_date, scope: string) -> (body_md, model: string, found: bool, err: string) {
+	stmt, prep_err := stmt_prepare(store.db, `SELECT body_md, COALESCE(model, '') FROM briefs WHERE local_date = ? AND scope = ?`)
+	if len(prep_err) > 0 do return "", "", false, prep_err
+	defer stmt_finalize(&stmt)
+	stmt_bind_text(stmt, 1, local_date)
+	stmt_bind_text(stmt, 2, scope)
+	rc := stmt_step(stmt)
+	if rc == SQLITE_DONE do return "", "", false, ""
+	if rc != SQLITE_ROW do return "", "", false, db_errmsg(store.db)
+	return stmt_column_text(stmt, 0), stmt_column_text(stmt, 1), true, ""
+}
+
+store_save_brief :: proc(store: ^Store, local_date, scope, body_md, model, input_hash: string) -> string {
+	stmt, err := stmt_prepare(store.db, `
+		INSERT INTO briefs(local_date, scope, body_md, model, input_hash, generated_at)
+		VALUES (?, ?, ?, ?, ?, ?)
+		ON CONFLICT(local_date, scope) DO UPDATE SET
+			body_md = excluded.body_md, model = excluded.model,
+			input_hash = excluded.input_hash, generated_at = excluded.generated_at`)
+	if len(err) > 0 do return err
+	defer stmt_finalize(&stmt)
+	stmt_bind_text(stmt, 1, local_date)
+	stmt_bind_text(stmt, 2, scope)
+	stmt_bind_text(stmt, 3, body_md)
+	stmt_bind_text(stmt, 4, model)
+	stmt_bind_text(stmt, 5, input_hash)
+	stmt_bind_i64(stmt, 6, time_to_now())
+	if rc := stmt_step(stmt); rc != SQLITE_DONE do return db_errmsg(store.db)
+	return ""
+}
+
+store_set_user_priority :: proc(store: ^Store, message_id: i64, priority, reason: string) -> string {
+	stmt, err := stmt_prepare(store.db, `
+		INSERT INTO decisions(message_id, priority, source, reason, input_hash, decided_at, user_locked)
+		VALUES (?, ?, 'user', ?, ?, ?, 1)
+		ON CONFLICT(message_id) DO UPDATE SET
+			priority = excluded.priority,
+			source = 'user',
+			reason = excluded.reason,
+			decided_at = excluded.decided_at,
+			user_locked = 1`)
+	if len(err) > 0 do return err
+	defer stmt_finalize(&stmt)
+	stmt_bind_i64(stmt, 1, message_id)
+	stmt_bind_text(stmt, 2, priority)
+	stmt_bind_text(stmt, 3, reason)
+	stmt_bind_text(stmt, 4, fmt.tprintf("msg:%d", message_id))
+	stmt_bind_i64(stmt, 5, time_to_now())
+	if rc := stmt_step(stmt); rc != SQLITE_DONE do return db_errmsg(store.db)
+	return ""
+}
+
+store_list_model_rules :: proc(store: ^Store) -> (rules: []Rule_Row, err: string) {
+	stmt, prep_err := stmt_prepare(store.db, `
+		SELECT id, name, engine, trigger, runtime, capabilities, enabled, sort_order,
+		       authority, definition, source, version, author, test_summary, last_error,
+		       created_at, updated_at, 0, 0, 0, 0, 0, ''
+		FROM rules WHERE engine = 'model' AND enabled = 1 ORDER BY sort_order, id`)
+	if len(prep_err) > 0 do return nil, prep_err
+	defer stmt_finalize(&stmt)
+	out := make([dynamic]Rule_Row, 0, 8)
+	for {
+		rc := stmt_step(stmt)
+		if rc == SQLITE_DONE do break
+		if rc != SQLITE_ROW do return nil, db_errmsg(store.db)
+		append(&out, Rule_Row{
+			id = stmt_column_text(stmt, 0),
+			name = stmt_column_text(stmt, 1),
+			engine = stmt_column_text(stmt, 2),
+			trigger = stmt_column_text(stmt, 3),
+			runtime = stmt_column_text(stmt, 4),
+			capabilities = stmt_column_text(stmt, 5),
+			enabled = stmt_column_i64(stmt, 6) != 0,
+			sort_order = int(stmt_column_i64(stmt, 7)),
+			authority = stmt_column_text(stmt, 8),
+			definition = stmt_column_text(stmt, 9),
+			source = stmt_column_text(stmt, 10),
+			version = int(stmt_column_i64(stmt, 11)),
+			author = stmt_column_text(stmt, 12),
+			test_summary = stmt_column_text(stmt, 13),
+			last_error = stmt_column_text(stmt, 14),
+			created_at = stmt_column_i64(stmt, 15),
+			updated_at = stmt_column_i64(stmt, 16),
+			last_run_error = stmt_column_text(stmt, 22),
+		})
+	}
+	return out[:], ""
+}
+
+store_record_model_usage :: proc(store: ^Store, purpose, model: string, input_tokens, output_tokens: int, at: i64) -> string {
+	stmt, err := stmt_prepare(store.db, `
+		INSERT INTO model_usage(at, purpose, model, input_tokens, output_tokens)
+		VALUES (?, ?, ?, ?, ?)`)
+	if len(err) > 0 do return err
+	defer stmt_finalize(&stmt)
+	stmt_bind_i64(stmt, 1, at)
+	stmt_bind_text(stmt, 2, purpose)
+	stmt_bind_text(stmt, 3, model)
+	stmt_bind_i64(stmt, 4, i64(input_tokens))
+	stmt_bind_i64(stmt, 5, i64(output_tokens))
+	if rc := stmt_step(stmt); rc != SQLITE_DONE do return db_errmsg(store.db)
+	return ""
+}
+
+store_model_tokens_since :: proc(store: ^Store, since: i64) -> (tokens: i64, err: string) {
+	stmt, prep_err := stmt_prepare(store.db, `
+		SELECT COALESCE(SUM(input_tokens + output_tokens), 0) FROM model_usage WHERE at >= ?`)
+	if len(prep_err) > 0 do return 0, prep_err
+	defer stmt_finalize(&stmt)
+	stmt_bind_i64(stmt, 1, since)
+	if rc := stmt_step(stmt); rc != SQLITE_ROW do return 0, db_errmsg(store.db)
+	return stmt_column_i64(stmt, 0), ""
 }
