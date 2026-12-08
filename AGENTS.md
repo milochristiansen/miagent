@@ -69,7 +69,7 @@ src/
   audio.odin      turn-end tone via dlopen'd ALSA + terminal-bell fallback
   gui_config.odin window metrics + known projects in gui.json
   portal.c       XDG Desktop Portal FileChooser D-Bus/GIO shim
-  conversation.odin  transcript view state, composer, prompt attachment chips
+  conversation.odin  transcript renderer, composer, prompt attachment chips
   image.c         stb_image decode + libcurl image fetch shims
   stb_image.h     vendored public-domain image decoder
   terminal.odin   PTY <- libghostty-vt <- ImGui draw list; state, input, rendering cache
@@ -78,6 +78,7 @@ src/
   image_viewer.odin  App-owned expanded image overlay
   markdown_compat.odin  package-main aliases for shared markdown/image
   terminal_color.odin  Ghostty RGB -> shared ui.Color
+  turnview_compat.odin  package-main aliases for shared turnview
   ui_compat.odin  package-main aliases for the shared ui package (migration bridge)
   ghostty.odin    libghostty-vt bindings (terminal, render state, key + mouse encoders, effects)
   harness/        the reusable agent harness (no UI dependencies)
@@ -128,6 +129,9 @@ shared/
     fonts.odin      font candidates + load/merge helpers
     selection.odin  transcript drag-selection state and clipboard copy
     system.odin     open-URI/path + stb_image/libcurl shims
+  turnview/       package `turnview`: shared transcript state + event application
+    turnview.odin  message model, harness event application, history loading, polling
+    turnview_test.odin  event-stream and history-envelope tests
   markdown/       package `markdown`: Markdown renderer and image cache
     markdown.odin  paragraphs, headings, code, lists, tables, links, images
     image.odin     image cache, worker-thread loading, markdown image drawing
