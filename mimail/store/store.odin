@@ -1060,3 +1060,91 @@ store_create_label :: proc(store: ^Store, name: string) -> string {
 	if rc := stmt_step(stmt); rc != SQLITE_DONE do return db_errmsg(store.db)
 	return ""
 }
+
+Agent_Event_Row :: struct {
+	id:           i64,
+	at:           i64,
+	kind:         string,
+	trigger:      string,
+	rule_id:      string,
+	run_id:       string,
+	tool:         string,
+	result_json:  string,
+	undo_token:   string,
+}
+
+agent_event_row_destroy :: proc(row: ^Agent_Event_Row) {
+	delete(row.kind)
+	delete(row.trigger)
+	delete(row.rule_id)
+	delete(row.run_id)
+	delete(row.tool)
+	delete(row.result_json)
+	delete(row.undo_token)
+	row^ = {}
+}
+
+store_get_agent_event :: proc(store: ^Store, id: i64) -> (row: Agent_Event_Row, found: bool, err: string) {
+	stmt, prep_err := stmt_prepare(store.db, `
+		SELECT id, at, kind, trigger, rule_id, run_id, tool, result_json, undo_token
+		FROM agent_events WHERE id = ?`)
+	if len(prep_err) > 0 do return {}, false, prep_err
+	defer stmt_finalize(&stmt)
+	stmt_bind_i64(stmt, 1, id)
+	rc := stmt_step(stmt)
+	if rc == SQLITE_DONE do return {}, false, ""
+	if rc != SQLITE_ROW do return {}, false, db_errmsg(store.db)
+	return Agent_Event_Row{
+		id = stmt_column_i64(stmt, 0),
+		at = stmt_column_i64(stmt, 1),
+		kind = stmt_column_text(stmt, 2),
+		trigger = stmt_column_text(stmt, 3),
+		rule_id = stmt_column_text(stmt, 4),
+		run_id = stmt_column_text(stmt, 5),
+		tool = stmt_column_text(stmt, 6),
+		result_json = stmt_column_text(stmt, 7),
+		undo_token = stmt_column_text(stmt, 8),
+	}, true, ""
+}
+
+store_list_recent_agent_events :: proc(store: ^Store, limit: int = 100) -> (rows: []Agent_Event_Row, err: string) {
+	stmt, prep_err := stmt_prepare(store.db, `
+		SELECT id, at, kind, trigger, rule_id, run_id, tool, result_json, undo_token
+		FROM agent_events ORDER BY id DESC LIMIT ?`)
+	if len(prep_err) > 0 do return nil, prep_err
+	defer stmt_finalize(&stmt)
+	stmt_bind_i64(stmt, 1, i64(limit))
+	out := make([dynamic]Agent_Event_Row, 0, 32)
+	for {
+		rc := stmt_step(stmt)
+		if rc == SQLITE_DONE do break
+		if rc != SQLITE_ROW do return nil, db_errmsg(store.db)
+		append(&out, Agent_Event_Row{
+			id = stmt_column_i64(stmt, 0),
+			at = stmt_column_i64(stmt, 1),
+			kind = stmt_column_text(stmt, 2),
+			trigger = stmt_column_text(stmt, 3),
+			rule_id = stmt_column_text(stmt, 4),
+			run_id = stmt_column_text(stmt, 5),
+			tool = stmt_column_text(stmt, 6),
+			result_json = stmt_column_text(stmt, 7),
+			undo_token = stmt_column_text(stmt, 8),
+		})
+	}
+	return out[:], ""
+}
+
+agent_event_rows_destroy :: proc(rows: ^[]Agent_Event_Row) {
+	for &row in rows^ do agent_event_row_destroy(&row)
+	delete(rows^)
+	rows^ = nil
+}
+
+store_clear_agent_event_undo :: proc(store: ^Store, id: i64) -> string {
+	stmt, err := stmt_prepare(store.db, `UPDATE agent_events SET undo_token = '' WHERE id = ?`)
+	if len(err) > 0 do return err
+	defer stmt_finalize(&stmt)
+	stmt_bind_i64(stmt, 1, id)
+	if rc := stmt_step(stmt); rc != SQLITE_DONE do return db_errmsg(store.db)
+	return ""
+}

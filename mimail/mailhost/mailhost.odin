@@ -362,6 +362,73 @@ host_calls_json :: proc(h: ^Host) -> string {
 	return strings.clone(string(data), h.allocator)
 }
 
+undo_kind_name :: proc(kind: Undo_Kind) -> string {
+	switch kind {
+	case .Archive: return "archive"
+	case .Trash: return "trash"
+	case .Read: return "read"
+	case .Priority: return "priority"
+	case .Label: return "label"
+	}
+	return ""
+}
+
+host_undo_json :: proc(h: ^Host) -> string {
+	arr := make(json.Array, 0, len(h.actions))
+	for action in h.actions {
+		obj := make(json.Object)
+		obj_set(&obj, "kind", json.String(strings.clone(undo_kind_name(action.kind), h.allocator)))
+		obj_set(&obj, "message_id", json.Integer(action.message_id))
+		if len(action.label) > 0 do obj_set(&obj, "label", json.String(strings.clone(action.label, h.allocator)))
+		if len(action.priority) > 0 do obj_set(&obj, "priority", json.String(strings.clone(action.priority, h.allocator)))
+		if len(action.source) > 0 do obj_set(&obj, "source", json.String(strings.clone(action.source, h.allocator)))
+		if len(action.reason) > 0 do obj_set(&obj, "reason", json.String(strings.clone(action.reason, h.allocator)))
+		obj_set(&obj, "had_previous", json.Boolean(action.had_previous))
+		obj_set(&obj, "previous_bool", json.Boolean(action.previous_bool))
+		append(&arr, obj)
+	}
+	data, err := json.marshal(arr)
+	json.destroy_value(arr)
+	if err != nil do return strings.clone("[]", h.allocator)
+	defer delete(data)
+	return strings.clone(string(data), h.allocator)
+}
+
+// apply_undo_json reverses a persisted host_undo_json batch. The actions are
+// applied in reverse order, exactly like the in-memory undo log.
+apply_undo_json :: proc(st: ^store.Store, data: string) -> string {
+	if len(data) == 0 do return ""
+	value, err := json.parse_string(data)
+	if err != nil do return "invalid undo token"
+	defer json.destroy_value(value)
+	arr, ok := value.(json.Array)
+	if !ok do return "invalid undo token"
+	for i := len(arr) - 1; i >= 0; i -= 1 {
+		obj, obj_ok := arr[i].(json.Object)
+		if !obj_ok do continue
+		id, id_ok := message_id(jget(obj, "message_id"))
+		if !id_ok do continue
+		switch jstr(jget(obj, "kind")) {
+		case "archive":
+			if e := store.store_set_archived(st, id, false); len(e) > 0 do return e
+		case "trash":
+			if e := store.store_set_trashed(st, id, false); len(e) > 0 do return e
+		case "read":
+			if e := store.store_set_read(st, id, jbool(jget(obj, "previous_bool"))); len(e) > 0 do return e
+		case "label":
+			if e := store.store_remove_label(st, id, jstr(jget(obj, "label"))); len(e) > 0 do return e
+		case "priority":
+			if jbool(jget(obj, "had_previous")) {
+				if e := store.store_set_priority(st, id,
+					jstr(jget(obj, "priority")), jstr(jget(obj, "source")), jstr(jget(obj, "reason"))); len(e) > 0 do return e
+			} else {
+				if e := store.store_delete_decision(st, id); len(e) > 0 do return e
+			}
+		}
+	}
+	return ""
+}
+
 // --- JSON helpers ----------------------------------------------------------
 
 obj_set :: proc(o: ^json.Object, key: string, value: json.Value) {
@@ -377,6 +444,13 @@ jstr :: proc(v: json.Value) -> string {
 	#partial switch x in v {
 	case json.String: return string(x)
 	case: return ""
+	}
+}
+
+jbool :: proc(v: json.Value) -> bool {
+	#partial switch x in v {
+	case json.Boolean: return bool(x)
+	case: return false
 	}
 }
 

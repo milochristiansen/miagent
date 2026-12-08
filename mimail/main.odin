@@ -14,6 +14,7 @@ import gl "vendor:OpenGL"
 import markdown "../shared/markdown"
 import ui "../shared/ui"
 import ingest "./ingest"
+import rules "./rules"
 import store "./store"
 
 WIN_W :: i32(1440)
@@ -130,6 +131,7 @@ Mimail_App :: struct {
 	store_ready: bool,
 	rules:       []store.Rule_Row,
 	rule_selected: int,
+	events:      []store.Agent_Event_Row,
 }
 
 ui_message_clone :: proc(m: Ui_Message) -> Ui_Message {
@@ -233,6 +235,7 @@ seed_demo_store :: proc(st: ^store.Store) -> string {
 }
 
 load_messages :: proc(app: ^Mimail_App) {
+	if app.messages != nil do app_messages_destroy(app)
 	app.messages = make([dynamic]Ui_Message, 0, 8)
 	if app.store_ready {
 		account, aerr := store.store_first_account(&app.db)
@@ -303,6 +306,20 @@ load_rules :: proc(app: ^Mimail_App) {
 	}
 	app.rules = rules
 	if app.rule_selected >= len(app.rules) do app.rule_selected = max(len(app.rules) - 1, 0)
+}
+
+load_events :: proc(app: ^Mimail_App) {
+	if len(app.events) > 0 {
+		store.agent_event_rows_destroy(&app.events)
+	}
+	if !app.store_ready do return
+	events, err := store.store_list_recent_agent_events(&app.db, 100)
+	if len(err) > 0 {
+		fmt.eprintln("mimail activity:", err)
+		delete(err)
+		return
+	}
+	app.events = events
 }
 
 source_excerpt :: proc(source: string) -> string {
@@ -501,6 +518,56 @@ draw_reader :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 		"Agent actions and saved rules render here in M4-M6.")
 }
 
+draw_activity :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
+	th := app.th
+	f := app.f
+	x := RAIL_W
+	w := app.width - x
+	h := app.height
+	ui.panel(list, ui.rect(x, 0, w, h), th.bg, 0)
+	ui.text_font(list, f.ui, 24, x + 28, 20, th.fg, "Activity")
+	ui.text_font(list, f.ui, SMALL_PX, x + 28, 54, th.fg_faint,
+		"Every rule and agent run, with a reversible action log.")
+
+	if len(app.events) == 0 {
+		ui.text_font(list, f.ui, 14, x + 28, 110, th.fg_dim, "No agent activity yet.")
+		return
+	}
+
+	undo_id: i64 = 0
+	y := f32(92)
+	for ev, i in app.events {
+		row := ui.rect(x + 20, y, w - 40, 62)
+		ui.panel(list, row, i == 0 ? th.bg_raised : th.bg_panel, 7, th.border_soft, 1)
+		kind_col := ev.kind == "code_run" ? th.cyan : th.fg_dim
+		ui.text_font(list, f.mono, 11, row.x + 14, row.y + 12, kind_col, ev.kind)
+		ui.text_font(list, f.ui, 12, row.x + 110, row.y + 11, th.fg,
+			len(ev.rule_id) > 0 ? ev.rule_id : (len(ev.tool) > 0 ? ev.tool : "agent"))
+		ui.text_font(list, f.ui, TINY_PX, row.x + row.w - 74, row.y + 13, th.fg_faint, format_mail_time(ev.at))
+		ui.text_elided(list, f.mono, 10.5, row.x + 14, row.y + 32, row.w - 110, th.fg_faint, ev.result_json)
+		ui.text_font(list, f.ui, TINY_PX, row.x + 14, row.y + 46, th.fg_faint,
+			fmt.tprintf("%s · %s", ev.trigger, ev.run_id))
+
+		if len(ev.undo_token) > 0 {
+			undo_rect := ui.rect(row.x + row.w - 80, row.y + 30, 66, 22)
+			if ui.button(list, ui.zstr(fmt.tprintf("##undo-%d", i)), undo_rect, "Undo", f.ui, 10.5,
+				th.fg, th.bg_raised, th.bg_hover, th.bg_active, 5, th.border_soft) {
+				undo_id = ev.id
+			}
+		}
+		y += 70
+	}
+
+	if undo_id > 0 {
+		if err := rules.undo_agent_event(&app.db, undo_id); len(err) > 0 {
+			fmt.eprintln("mimail undo:", err)
+			delete(err)
+		}
+		load_messages(app)
+		load_events(app)
+	}
+}
+
 draw_rules :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 	th := app.th
 	f := app.f
@@ -618,7 +685,9 @@ mimail_frame :: proc(app: ^Mimail_App) {
 		draw_reader(app, list)
 	case .Rules:
 		draw_rules(app, list)
-	case .Daily, .Agent, .Activity:
+	case .Activity:
+		draw_activity(app, list)
+	case .Daily, .Agent:
 		draw_placeholder(app, list)
 	}
 }
@@ -792,9 +861,11 @@ main :: proc() {
 	}
 	load_messages(&app)
 	load_rules(&app)
+	load_events(&app)
 	defer {
 		app_messages_destroy(&app)
 		if len(app.rules) > 0 do store.rule_rows_destroy(&app.rules)
+		if len(app.events) > 0 do store.agent_event_rows_destroy(&app.events)
 		if app.store_ready do store.store_close(&app.db)
 	}
 

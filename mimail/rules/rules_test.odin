@@ -107,3 +107,49 @@ test_rule_mode_rejects_meta_actions :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(runs[0].output_json, `"ok":false`))
 	testing.expect_value(t, len(runs[0].host.calls), 0)
 }
+
+@(test)
+test_persisted_undo_event :: proc(t: ^testing.T) {
+	st, account, message, ok := fixture(t)
+	if !ok do return
+	defer store.store_close(&st)
+
+	testing.expect_value(t, store.store_upsert_rule(&st, store.Rule_Row{
+		id = "deploy", name = "Deploy alerts", engine = "program", trigger = "ingest",
+		authority = "hard",
+		source = `const m = input;
+if (m.from.domain === "uptime.dev") {
+  await mail.label(m.id, ["ops"]);
+  await mail.archive(m.id);
+  return { priority: "high", reason: "Deploy alert" };
+}
+return null;`,
+		sort_order = 10, author = "user", enabled = true,
+	}), "")
+
+	runs, err := run_ingest_rules(&st, account, message)
+	defer rule_runs_destroy(&runs)
+	if !testing.expectf(t, len(err) == 0, "run: %s", err) do return
+
+	events, eerr := store.store_list_recent_agent_events(&st, 10)
+	defer store.agent_event_rows_destroy(&events)
+	if !testing.expectf(t, len(eerr) == 0, "events: %s", eerr) do return
+	if !testing.expect_value(t, len(events), 1) do return
+	event := &events[0]
+	testing.expect(t, len(event.undo_token) > 0)
+	testing.expect_value(t, event.rule_id, "deploy")
+
+	testing.expect_value(t, undo_agent_event(&st, event.id), "")
+	row, _, _ := store.store_get_message(&st, message)
+	defer store.message_detail_destroy(&row)
+	testing.expect(t, !row.is_archived)
+	had, _ := store.store_message_has_label(&st, message, "ops")
+	testing.expect(t, !had)
+	p, s, r, found, _ := store.store_get_priority(&st, message)
+	delete(p)
+	delete(s)
+	delete(r)
+	testing.expect(t, !found)
+
+	testing.expect_value(t, undo_agent_event(&st, event.id), "event has nothing to undo")
+}

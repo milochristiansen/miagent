@@ -97,6 +97,19 @@ run_ingest_rules :: proc(st: ^store.Store, account_id, message_id: i64) -> (runs
 	return out[:], ""
 }
 
+// undo_agent_event reverses one persisted rule/agent run and clears its token so
+// the same event cannot be undone twice.
+undo_agent_event :: proc(st: ^store.Store, event_id: i64) -> string {
+	row, found, err := store.store_get_agent_event(st, event_id)
+	if len(err) > 0 do return err
+	if !found do return "agent event not found"
+	defer store.agent_event_row_destroy(&row)
+	if len(row.undo_token) == 0 do return "event has nothing to undo"
+	if uerr := mailhost.apply_undo_json(st, row.undo_token); len(uerr) > 0 do return uerr
+	if cerr := store.store_clear_agent_event_undo(st, event_id); len(cerr) > 0 do return cerr
+	return ""
+}
+
 run_rule :: proc(st: ^store.Store, rule: store.Rule_Row, account_id, message_id: i64) -> (run: Rule_Run, err: string) {
 	message, found, merr := store.store_get_message(st, message_id)
 	if len(merr) > 0 do return {}, merr
@@ -177,6 +190,8 @@ run_rule :: proc(st: ^store.Store, rule: store.Rule_Row, account_id, message_id:
 	}
 
 	run.host_calls_json = mailhost.host_calls_json(&run.host)
+	undo_token := mailhost.host_undo_json(&run.host)
+	defer delete(undo_token, run.host.allocator)
 	_, _ = store.store_record_agent_event(st, store.Agent_Event_Input{
 		at = time.to_unix_seconds(time.now()),
 		kind = "code_run",
@@ -186,6 +201,7 @@ run_rule :: proc(st: ^store.Store, rule: store.Rule_Row, account_id, message_id:
 		source = rule.source,
 		result_json = run.output_json,
 		host_calls_json = run.host_calls_json,
+		undo_token = undo_token,
 		content_sha256 = "",
 	})
 	return run, ""
