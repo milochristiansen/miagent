@@ -39,8 +39,11 @@ MCP_LIB := $(BUILD)/libmcp.a
 MCP_BRIDGE := $(BUILD)/miagent-mcp
 MCP_HOST := $(BUILD)/miagent-mcp-host
 CLI := $(BUILD)/miagent
+CODE_RUNTIME_DIR := code-runtime
+CODE_RUNTIME_LIB := $(CODE_RUNTIME_DIR)/lib/libps_runtime.a
+CODE_RUNTIME_SRC := $(wildcard $(CODE_RUNTIME_DIR)/src/*.rs) $(CODE_RUNTIME_DIR)/Cargo.toml $(CODE_RUNTIME_DIR)/Cargo.lock $(CODE_RUNTIME_DIR)/rust-toolchain.toml
 
-PHONY := all run debug cli test test-install clean deps distclean install install-mcp uninstall
+PHONY := all run debug cli test test-install clean deps distclean install install-mcp uninstall code-runtime
 .PHONY: $(PHONY)
 
 all: ensure-deps $(BUILD)/miagent-desktop $(CLI) $(MCP_BRIDGE) $(MCP_HOST)
@@ -53,6 +56,16 @@ ensure-deps:
 		echo "native dependencies missing or out of date, running scripts/bootstrap.sh"; \
 		./scripts/bootstrap.sh; \
 	}
+
+# In-process psychoscript runtime shared with MiMail. The Rust toolchain is
+# pinned by code-runtime/rust-toolchain.toml; the archive is copied out of
+# cargo's target directory so the Odin foreign import path never changes.
+$(CODE_RUNTIME_LIB): $(CODE_RUNTIME_SRC)
+	cd $(CODE_RUNTIME_DIR) && cargo build --release
+	mkdir -p $(CODE_RUNTIME_DIR)/lib
+	cp $(CODE_RUNTIME_DIR)/target/release/libps_runtime.a $@
+
+code-runtime: $(CODE_RUNTIME_LIB)
 
 $(BUILD)/miagent-desktop: $(ARCHIVE) $(HARNESS_LIB) $(MCP_LIB) $(wildcard src/*.odin) $(wildcard src/harness/*.odin) $(wildcard src/mcp/*.odin)
 	$(ODIN) build src -out:$@ -extra-linker-flags:"$(LDFLAGS)"
@@ -115,7 +128,8 @@ $(BUILD):
 run: all
 	./$(BUILD)/miagent-desktop
 
-test: all test-install
+test: all test-install $(CODE_RUNTIME_LIB)
+	$(ODIN) test code-runtime/odin -extra-linker-flags:"-lpthread -ldl -lm"
 	$(ODIN) test src/termark
 	$(ODIN) test src/harness -extra-linker-flags:"-lcurl -lz"
 	$(ODIN) test src -extra-linker-flags:"$(LDFLAGS)"
@@ -149,6 +163,8 @@ install-mcp: $(MCP_BRIDGE) $(MCP_HOST)
 
 clean:
 	rm -rf $(BUILD)
+	rm -f $(CODE_RUNTIME_LIB)
 
 distclean: clean
 	rm -rf .deps third_party
+	rm -rf $(CODE_RUNTIME_DIR)/target

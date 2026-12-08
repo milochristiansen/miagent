@@ -122,6 +122,17 @@ src/
   mcptool/main.odin  the TGI-shaped MCP bridge binary
   pty.c           forkpty/resize/read/write shim
   bridge.c        ImGuiIO/style/font/varargs bridge
+code-runtime/     in-process psychoscript runtime shared with MiMail
+  src/lib.rs      Rust staticlib + C ABI (`ps_run`, `ps_abi_version`), limits, host bridge
+  include/ps_runtime.h  C ABI header
+  odin/ps_runtime.odin  package `code_runtime`: foreign imports + safe run wrapper
+  tests/          runtime tests (promoted from the validated spike)
+mimail/           MiMail planning handoff + validated scripting spike
+  PLAN.md         product/technical plan
+  DECISIONS.md    decision log
+  MIGRATION.md    target layout and phased move checklist
+  mockup/         clickable mockup and screenshots
+  spike/          standalone Rust/C/Odin validation (`cd mimail/spike && ./run.sh`)
 prompts/          shared system/compaction/session prompts (installed into the config dir)
 tools/            bundled TGI tools: bash, deepseek-search, activate_skill (installed into the config dir)
 skills/           bundled global Agent Skills; tgi-tools carries the TGI protocol reference (installed into the config dir)
@@ -135,6 +146,7 @@ theme.json.example  default terminal colors/font, installed for users to copy to
 install.sh        dependency check, build, asset install, launchers, desktop entry, icons
 uninstall.sh      remove only the launcher symlinks and installed icons; leaves the config directory
 tests/            bash, MCP bridge, Agent Skills, and install smoke tests + mock MCP servers
+Makefile          desktop/CLI/MCP builds; `make code-runtime` builds the Rust staticlib
 scripts/
   bootstrap.sh    fetch + build pinned native dependencies
   preview.py      ASCII screenshot preview helper (dev aid)

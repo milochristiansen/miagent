@@ -11,3 +11,12 @@
 *.swp
 .DS_Store
 .miagent
+
+# In-process code runtime build output
+/code-runtime/target/
+/code-runtime/lib/
+
+# MiMail spike build output
+/mimail/spike/ps-runtime/target/
+/mimail/spike/odin/ps-odin-test
+/mimail/spike/c/test_ps

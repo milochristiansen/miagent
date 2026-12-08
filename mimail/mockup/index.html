@@ -1,0 +1,1416 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>MiMail — UI mockup</title>
+<style>
+  :root {
+    --bg: #1d1f21;
+    --bg-deep: #131415;
+    --bg-panel: #232526;
+    --bg-raised: #282a2b;
+    --bg-hover: #262829;
+    --bg-active: #2e3031;
+    --border: #353738;
+    --border-soft: #2a2b2c;
+    --fg: #c5c8c6;
+    --fg-dim: #7e8180;
+    --fg-faint: #595b5b;
+    --accent: #81a2be;
+    --accent-hi: #7aa6da;
+    --green: #b5bd68;
+    --yellow: #f0c674;
+    --red: #cc6666;
+    --magenta: #b294bb;
+    --cyan: #8abeb7;
+    --sidebar: #141617;
+    --radius: 9px;
+  }
+
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; }
+  body {
+    background: var(--bg);
+    color: var(--fg);
+    font-family: "Fira Code", "DejaVu Sans Mono", monospace;
+    font-size: 13px;
+    line-height: 1.45;
+    font-variant-ligatures: none;
+    -webkit-font-smoothing: antialiased;
+  }
+  button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; }
+  a { color: inherit; text-decoration: none; }
+  .spacer { flex: 1; }
+  .faint { color: var(--fg-faint); }
+  .dim { color: var(--fg-dim); }
+  .accent { color: var(--accent); }
+  .red { color: var(--red); }
+  .green { color: var(--green); }
+  .yellow { color: var(--yellow); }
+  .dot { width: 6px; height: 6px; border-radius: 50%; display: inline-block; flex: none; background: var(--fg-faint); }
+  .dot.green { background: var(--green); }
+  .dot.yellow { background: var(--yellow); }
+  .dot.red { background: var(--red); }
+  .dot.cyan { background: var(--cyan); }
+  .dot.magenta { background: var(--magenta); }
+  .dot.accent { background: var(--accent); }
+  .kbd { font-size: 10px; color: var(--fg-faint); border: 1px solid var(--border-soft); border-radius: 4px; padding: 1px 5px; line-height: 1.4; }
+  .icon {
+    width: 15px; height: 15px; flex: none; display: block;
+    fill: none; stroke: currentColor; stroke-width: 1.5;
+    stroke-linecap: round; stroke-linejoin: round;
+  }
+
+  /* ---------- shell ---------- */
+  #app { width: 1440px; height: 900px; display: flex; background: var(--bg); }
+  .sidebar {
+    width: 300px; flex: none; height: 100%; background: var(--sidebar);
+    border-right: 1px solid var(--border-soft); padding: 14px 12px 12px;
+    display: flex; flex-direction: column; overflow: hidden;
+  }
+  .main { flex: 1; min-width: 0; height: 100%; display: flex; flex-direction: column; }
+  .rail {
+    width: 48px; flex: none; height: 100%; background: var(--sidebar);
+    border-left: 1px solid var(--border-soft); display: flex; flex-direction: column;
+    align-items: center; padding: 10px 0; gap: 6px;
+  }
+
+  /* ---------- sidebar ---------- */
+  .brand { display: flex; align-items: center; gap: 9px; height: 42px; margin-bottom: 8px; }
+  .brand-mark {
+    width: 30px; height: 30px; border-radius: 8px; background: rgba(129,162,190,.13);
+    color: var(--accent); display: flex; align-items: center; justify-content: center;
+    border: 1px solid rgba(129,162,190,.25);
+  }
+  .brand-mark .icon { width: 16px; height: 16px; }
+  .brand-name { font-size: 13px; letter-spacing: .16em; color: var(--fg); }
+  .brand-sub { font-size: 10px; color: var(--fg-faint); margin-top: 1px; }
+  .mock {
+    margin-left: auto; font-size: 9px; letter-spacing: .12em; color: var(--fg-faint);
+    border: 1px solid var(--border-soft); border-radius: 4px; padding: 2px 5px;
+  }
+  .compose {
+    height: 36px; width: 100%; border-radius: 8px; display: flex; align-items: center; gap: 8px;
+    padding: 0 11px; color: var(--accent-hi); background: rgba(129,162,190,.10);
+    border: 1px solid rgba(129,162,190,.28); margin-bottom: 12px;
+  }
+  .compose:hover { background: rgba(129,162,190,.16); }
+  .compose .kbd { margin-left: auto; border-color: rgba(129,162,190,.25); color: rgba(122,166,218,.65); }
+  .nav { display: flex; flex-direction: column; gap: 2px; margin-bottom: 14px; }
+  .nav-item {
+    position: relative;
+    height: 31px; border-radius: 7px; display: flex; align-items: center; gap: 10px;
+    padding: 0 9px; color: var(--fg-dim); font-size: 12px;
+  }
+  .nav-item .icon { color: var(--fg-faint); }
+  .nav-item:hover { background: var(--bg-hover); color: var(--fg); }
+  .nav-item.active { background: var(--bg-active); color: var(--fg); }
+  .nav-item.active .icon { color: var(--accent); }
+  .nav-item.active::before {
+    content: ""; position: absolute; left: 0; top: 50%; transform: translateY(-50%);
+    width: 2.5px; height: 16px; border-radius: 2px; background: var(--accent);
+  }
+  .nav-badge {
+    margin-left: auto; font-size: 10px; color: var(--red); background: rgba(204,102,102,.12);
+    border-radius: 9px; padding: 0 6px; line-height: 16px;
+  }
+  .nav-count { margin-left: auto; font-size: 10px; color: var(--fg-faint); }
+
+  .section { margin-bottom: 13px; }
+  .section-head {
+    display: flex; align-items: center; height: 22px; padding: 0 8px 0 9px;
+    font-size: 10px; letter-spacing: .13em; color: var(--fg-faint);
+  }
+  .section-head .ghost-plus { margin-left: auto; color: var(--fg-faint); font-size: 15px; line-height: 1; }
+  .account-row {
+    min-height: 40px; border-radius: 8px; padding: 6px 9px; display: flex; gap: 9px;
+    align-items: flex-start; cursor: pointer;
+  }
+  .account-row.selected { background: var(--bg-active); }
+  .account-row:hover:not(.selected) { background: var(--bg-hover); }
+  .acct-dot { width: 7px; height: 7px; border-radius: 50%; margin-top: 5px; background: var(--magenta); flex: none; }
+  .acct-meta { flex: 1; min-width: 0; }
+  .acct-top { display: flex; align-items: center; gap: 6px; }
+  .acct-name { font-size: 12px; color: var(--fg); }
+  .acct-count { margin-left: auto; font-size: 10px; color: var(--fg-dim); }
+  .acct-addr { font-size: 10.5px; color: var(--fg-dim); opacity: .78; margin-top: 1px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .folders { margin: 1px 0 5px 20px; display: flex; flex-direction: column; gap: 1px; }
+  .folder {
+    height: 25px; border-radius: 6px; display: flex; align-items: center; gap: 7px;
+    padding: 0 8px; color: var(--fg-dim); font-size: 11.5px;
+  }
+  .folder:hover { background: var(--bg-hover); color: var(--fg); }
+  .folder.active { color: var(--fg); background: rgba(197,200,198,.045); }
+  .folder.active::before { content: ""; width: 2px; height: 12px; border-radius: 2px; background: var(--accent); margin-left: -8px; }
+  .folder .count { margin-left: auto; font-size: 10px; color: var(--fg-faint); }
+  .folder .count.hot { color: var(--red); }
+  .folder .count.warm { color: var(--yellow); }
+  .account-collapsed { height: 34px; border-radius: 7px; display: flex; align-items: center; gap: 9px; padding: 0 9px; color: var(--fg-dim); font-size: 12px; }
+  .account-collapsed:hover { background: var(--bg-hover); color: var(--fg); }
+  .account-collapsed .acct-count { color: var(--fg-faint); }
+  .account-collapsed .chev { margin-left: 2px; color: var(--fg-faint); }
+
+  .labels { display: flex; flex-direction: column; gap: 1px; }
+  .label-row { height: 24px; border-radius: 6px; display: flex; align-items: center; gap: 9px; padding: 0 9px; color: var(--fg-dim); font-size: 11.5px; }
+  .label-row:hover { background: var(--bg-hover); color: var(--fg); }
+  .label-row .count { margin-left: auto; font-size: 10px; color: var(--fg-faint); }
+  .label-dot { width: 6px; height: 6px; border-radius: 2px; flex: none; }
+
+  .sidebar-foot { margin-top: auto; display: flex; flex-direction: column; gap: 8px; }
+  .sync-card { background: var(--bg-panel); border: 1px solid var(--border-soft); border-radius: 8px; padding: 9px 10px; }
+  .sync-top { display: flex; align-items: center; gap: 7px; }
+  .sync-title { font-size: 11px; color: var(--fg-dim); }
+  .sync-top .icon { margin-left: auto; color: var(--fg-faint); width: 13px; height: 13px; }
+  .sync-sub { font-size: 10px; color: var(--fg-faint); margin: 3px 0 7px 13px; }
+  .sync-bar { height: 2px; background: rgba(197,200,198,.07); border-radius: 2px; overflow: hidden; }
+  .sync-bar span { display: block; height: 100%; width: 72%; background: linear-gradient(90deg, var(--green), rgba(181,189,104,.35)); border-radius: 2px; }
+  .smtp-row { display: flex; align-items: center; gap: 7px; font-size: 10px; color: var(--fg-faint); padding: 0 4px; }
+
+  /* ---------- top bar ---------- */
+  .topbar {
+    height: 46px; flex: none; display: flex; align-items: center; padding: 0 18px 0 22px;
+    border-bottom: 1px solid var(--border-soft); gap: 18px;
+  }
+  .tabs { display: flex; align-items: stretch; gap: 20px; height: 100%; }
+  .tab {
+    position: relative; display: flex; align-items: center; gap: 6px; color: var(--fg-faint);
+    font-size: 10.5px; letter-spacing: .14em; height: 100%; padding-top: 1px;
+  }
+  .tab:hover { color: var(--fg-dim); }
+  .tab.active { color: var(--fg); }
+  .tab.active::after { content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 2px; background: var(--accent); border-radius: 2px 2px 0 0; }
+  .tab-count { font-size: 9px; color: var(--fg-faint); background: rgba(197,200,198,.06); border-radius: 7px; padding: 0 5px; line-height: 14px; letter-spacing: 0; }
+  .top-actions { margin-left: auto; display: flex; align-items: center; gap: 10px; }
+  .search {
+    width: 224px; height: 28px; border: 1px solid var(--border-soft); background: var(--bg-panel);
+    border-radius: 7px; display: flex; align-items: center; gap: 7px; padding: 0 9px;
+    color: var(--fg-faint); font-size: 11px;
+  }
+  .search .kbd { margin-left: auto; }
+  .icon-btn {
+    width: 28px; height: 28px; border-radius: 6px; display: flex; align-items: center;
+    justify-content: center; color: var(--fg-dim); position: relative;
+  }
+  .icon-btn:hover { background: var(--bg-hover); color: var(--fg); }
+  .icon-btn.tiny { width: 22px; height: 22px; border-radius: 5px; }
+  .icon-btn.small { width: 24px; height: 24px; }
+  .icon-btn .badge {
+    position: absolute; top: 2px; right: 1px; min-width: 12px; height: 12px; border-radius: 6px;
+    background: var(--red); color: #1d1f21; font-size: 8px; line-height: 12px; text-align: center; padding: 0 3px;
+    font-weight: 600;
+  }
+  .top-divider { width: 1px; height: 18px; background: var(--border-soft); }
+  .avatar-sm {
+    width: 26px; height: 26px; border-radius: 7px; background: rgba(129,162,190,.16);
+    color: var(--accent-hi); display: flex; align-items: center; justify-content: center;
+    font-size: 9.5px; border: 1px solid rgba(129,162,190,.22);
+  }
+
+  /* ---------- generic ---------- */
+  .viewport { flex: 1; min-height: 0; position: relative; }
+  .view { display: none; height: 100%; overflow: hidden; }
+  body[data-view="daily"] .daily-view,
+  body[data-view="compose"] .daily-view,
+  body[data-view="mail"] .mail-view,
+  body[data-view="agent"] .agent-view,
+  body[data-view="rules"] .rules-view { display: block; }
+
+  .card {
+    background: var(--bg-panel); border: 1px solid var(--border-soft); border-radius: var(--radius);
+  }
+  .card-head { display: flex; align-items: center; gap: 9px; }
+  .sec-label { font-size: 9.5px; letter-spacing: .14em; color: var(--fg-faint); }
+  .sec-row { display: flex; align-items: center; gap: 8px; margin: 12px 2px 7px; }
+  .count-pill { font-size: 9px; color: var(--fg-faint); border: 1px solid var(--border-soft); border-radius: 8px; padding: 0 5px; line-height: 14px; }
+  .link { color: var(--accent); font-size: 10.5px; }
+  .link:hover { color: var(--accent-hi); text-decoration: underline; }
+  .model-pill {
+    display: inline-flex; align-items: center; gap: 5px; font-size: 9.5px; color: var(--fg-faint);
+    border: 1px solid var(--border-soft); border-radius: 9px; padding: 1px 7px;
+  }
+  .model-pill .dot { width: 4px; height: 4px; }
+  .pill {
+    display: inline-flex; align-items: center; gap: 4px; border-radius: 4px; padding: 0 5px;
+    font-size: 8.5px; letter-spacing: .06em; line-height: 15px; white-space: nowrap;
+    border: 1px solid transparent;
+  }
+  .pill.urgent { color: var(--red); background: rgba(204,102,102,.12); border-color: rgba(204,102,102,.22); }
+  .pill.high { color: var(--yellow); background: rgba(240,198,116,.10); border-color: rgba(240,198,116,.20); }
+  .pill.normal { color: var(--accent); background: rgba(129,162,190,.10); border-color: rgba(129,162,190,.20); }
+  .pill.low { color: var(--fg-faint); background: rgba(197,200,198,.04); border-color: var(--border-soft); }
+  .pill.ghost { color: var(--fg-faint); border-color: var(--border-soft); background: transparent; }
+  .pill.sm { line-height: 13px; font-size: 8px; }
+  .tag { font-size: 8.5px; color: var(--fg-faint); border: 1px solid var(--border-soft); border-radius: 4px; padding: 0 5px; line-height: 15px; }
+  .tag.account-tag { color: var(--accent); border-color: rgba(129,162,190,.2); }
+  .avatar {
+    width: 34px; height: 34px; border-radius: 9px; flex: none; display: flex; align-items: center;
+    justify-content: center; font-size: 10px; color: var(--a, var(--accent));
+    background: color-mix(in srgb, var(--a, var(--accent)) 14%, transparent);
+    border: 1px solid color-mix(in srgb, var(--a, var(--accent)) 26%, transparent);
+  }
+  .avatar.lg { width: 38px; height: 38px; font-size: 11px; }
+  .avatar.sm { width: 26px; height: 26px; border-radius: 7px; font-size: 8.5px; }
+  .ghost-btn { border: 1px solid var(--border-soft); border-radius: 6px; padding: 0 10px; height: 28px; color: var(--fg-dim); font-size: 10.5px; }
+  .ghost-btn:hover { background: var(--bg-hover); color: var(--fg); }
+  .primary {
+    background: rgba(129,162,190,.14); border: 1px solid rgba(129,162,190,.32); color: var(--accent-hi);
+    border-radius: 7px; height: 30px; padding: 0 13px; display: inline-flex; align-items: center; gap: 7px;
+    font-size: 11px;
+  }
+  .primary:hover { background: rgba(129,162,190,.22); }
+  .primary.small { height: 27px; font-size: 10.5px; }
+  .mini { height: 24px; padding: 0 9px; border-radius: 5px; background: var(--bg-raised); border: 1px solid var(--border-soft); font-size: 10px; color: var(--fg-dim); }
+  .mini:hover { color: var(--fg); background: var(--bg-active); }
+
+  /* ---------- daily ---------- */
+  .daily-layout {
+    height: 100%; padding: 18px 20px 18px 22px; display: grid;
+    grid-template-columns: minmax(0, 1fr) 316px; gap: 20px; overflow: hidden;
+  }
+  .daily-main { min-width: 0; display: flex; flex-direction: column; overflow: hidden; }
+  .day-head { padding: 2px 2px 14px; }
+  .eyebrow { font-size: 9.5px; letter-spacing: .14em; color: var(--fg-faint); }
+  h1 { font-size: 20px; font-weight: 500; margin: 4px 0 3px; letter-spacing: -.01em; color: var(--fg); }
+  .day-sub { font-size: 11.5px; color: var(--fg-dim); }
+  .day-sub .hot { color: var(--red); }
+  .brief { padding: 13px 15px 12px; }
+  .brief p { margin: 10px 0 12px; font-size: 12.5px; line-height: 1.7; color: var(--fg); max-width: 660px; }
+  .brief p b { color: var(--fg); font-weight: 600; border-bottom: 1px solid rgba(240,198,116,.35); }
+  .brief-foot { display: flex; align-items: center; gap: 6px; border-top: 1px solid var(--border-soft); padding-top: 10px; }
+  .chip { font-size: 9px; color: var(--fg-dim); background: rgba(197,200,198,.045); border-radius: 9px; padding: 1px 7px; line-height: 15px; }
+  .chip.red { color: var(--red); background: rgba(204,102,102,.09); }
+  .chip.yellow { color: var(--yellow); background: rgba(240,198,116,.08); }
+  .chip.dim { color: var(--fg-faint); }
+
+  .needs { display: flex; flex-direction: column; gap: 7px; }
+  .mail-card {
+    position: relative; display: flex; align-items: center; gap: 11px; padding: 9px 12px 9px 14px;
+    background: var(--bg-panel); border: 1px solid var(--border-soft); border-radius: 9px; min-height: 72px;
+  }
+  .mail-card:hover { background: var(--bg-raised); border-color: var(--border); }
+  .prio-stripe { position: absolute; left: 0; top: 9px; bottom: 9px; width: 2.5px; border-radius: 0 2px 2px 0; background: var(--fg-faint); }
+  .mail-card.urgent .prio-stripe { background: var(--red); }
+  .mail-card.high .prio-stripe { background: var(--yellow); }
+  .mc-main { flex: 1; min-width: 0; }
+  .mc-top { display: flex; align-items: center; gap: 6px; }
+  .sender { font-size: 12.5px; color: var(--fg); }
+  .mc-top .time { margin-left: auto; font-size: 10px; color: var(--fg-faint); }
+  .mc-subject { font-size: 12.5px; color: var(--fg); margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .mc-why { font-size: 10.5px; color: var(--fg-dim); margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .mc-side { display: flex; flex-direction: column; align-items: flex-end; gap: 5px; flex: none; }
+  .mc-side .mini { margin-top: 2px; }
+
+  .waiting { display: flex; flex-direction: column; gap: 4px; }
+  .wait-row { display: flex; align-items: center; gap: 9px; height: 35px; padding: 0 10px; border-radius: 7px; font-size: 11px; color: var(--fg-dim); }
+  .wait-row:hover { background: var(--bg-hover); }
+  .wait-row b { color: var(--fg); font-weight: 400; }
+  .wait-row .time { margin-left: auto; font-size: 9.5px; color: var(--fg-faint); }
+  .filtered { display: flex; align-items: center; gap: 9px; padding: 9px 12px; margin-top: 13px; font-size: 10.5px; color: var(--fg-dim); }
+  .filtered b { color: var(--fg); font-weight: 400; }
+  .filtered .link { margin-left: auto; }
+  .filtered .icon-btn { margin-left: 2px; }
+  .daily-foot { margin-top: auto; padding: 9px 2px 0; display: flex; align-items: center; gap: 13px; font-size: 9px; color: var(--fg-faint); border-top: 1px solid var(--border-soft); }
+  .daily-foot b { font-weight: 400; color: var(--fg-dim); border: 1px solid var(--border-soft); border-radius: 3px; padding: 0 4px; line-height: 14px; display: inline-block; min-width: 15px; text-align: center; margin-right: 2px; }
+
+  .day-side { display: flex; flex-direction: column; gap: 12px; min-height: 0; overflow: hidden; }
+  .day-side .card { padding: 11px 12px; }
+  .stat-card .card-head { margin-bottom: 9px; }
+  .stats-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 10px; }
+  .stat-num { font-size: 18px; line-height: 1.1; color: var(--fg); }
+  .stat-num.red { color: var(--red); }
+  .stat-num.green { color: var(--green); }
+  .stat-label { font-size: 9px; color: var(--fg-faint); margin-top: 1px; }
+  .bars { display: flex; align-items: flex-end; gap: 3px; height: 26px; margin-top: 11px; border-bottom: 1px solid var(--border-soft); padding-bottom: 2px; }
+  .bars span { flex: 1; height: var(--h); background: rgba(129,162,190,.32); border-radius: 1px 1px 0 0; }
+  .bars span:nth-child(6), .bars span:nth-child(7), .bars span:nth-child(8) { background: rgba(240,198,116,.48); }
+  .deadline { display: flex; align-items: center; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--border-soft); font-size: 10.5px; color: var(--fg-dim); }
+  .deadline:last-child { border-bottom: 0; padding-bottom: 1px; }
+  .deadline b { color: var(--fg); font-weight: 400; }
+  .date-chip { flex: none; min-width: 38px; text-align: center; font-size: 8px; letter-spacing: .06em; border-radius: 4px; padding: 1px 4px; line-height: 15px; color: var(--fg-faint); border: 1px solid var(--border-soft); }
+  .date-chip.today { color: var(--red); border-color: rgba(204,102,102,.28); background: rgba(204,102,102,.08); }
+  .acct-line { display: flex; align-items: center; gap: 7px; padding: 4px 0; font-size: 10.5px; color: var(--fg-dim); }
+  .acct-line .name { color: var(--fg); }
+  .acct-line .count { margin-left: auto; font-size: 9.5px; color: var(--fg-faint); }
+  .acct-line .when { font-size: 9px; color: var(--fg-faint); }
+  .hit-line { display: flex; align-items: center; gap: 7px; padding: 4px 0; font-size: 10px; color: var(--fg-dim); }
+  .hit-line .hit-bar { flex: 1; height: 3px; background: rgba(197,200,198,.06); border-radius: 2px; overflow: hidden; }
+  .hit-line .hit-bar span { display: block; height: 100%; background: rgba(129,162,190,.45); border-radius: 2px; }
+  .hit-line .n { width: 22px; text-align: right; color: var(--fg-faint); font-size: 9.5px; }
+
+  /* ---------- mail ---------- */
+  .mail-view { height: 100%; }
+  .mail-layout { height: 100%; display: grid; grid-template-columns: 380px minmax(0, 1fr); }
+  .mail-list { min-width: 0; border-right: 1px solid var(--border-soft); display: flex; flex-direction: column; overflow: hidden; }
+  .list-head { padding: 12px 12px 8px; border-bottom: 1px solid var(--border-soft); }
+  .list-search { width: 100%; height: 28px; }
+  .filters { display: flex; align-items: center; gap: 5px; margin-top: 9px; }
+  .filter { font-size: 9.5px; color: var(--fg-faint); border: 1px solid transparent; border-radius: 5px; padding: 2px 7px; line-height: 15px; }
+  .filter:hover { color: var(--fg-dim); background: var(--bg-hover); }
+  .filter.active { color: var(--accent); background: rgba(129,162,190,.10); border-color: rgba(129,162,190,.18); }
+  .list-meta { display: flex; align-items: center; padding: 7px 14px 5px; font-size: 9px; letter-spacing: .1em; color: var(--fg-faint); }
+  .threads { overflow: hidden; }
+  .thread {
+    display: flex; gap: 9px; padding: 8px 12px 8px 14px; height: 80px; width: 100%; text-align: left;
+    border-bottom: 1px solid rgba(42,43,44,.55); position: relative;
+  }
+  .thread:hover { background: var(--bg-hover); }
+  .thread.selected { background: var(--bg-active); }
+  .thread.selected::before { content: ""; position: absolute; left: 0; top: 12px; bottom: 12px; width: 2.5px; border-radius: 0 2px 2px 0; background: var(--accent); }
+  .thread .unread { width: 5px; height: 5px; border-radius: 50%; background: var(--accent); flex: none; margin-top: 7px; }
+  .thread.read .unread { background: transparent; }
+  .tr-main { flex: 1; min-width: 0; }
+  .tr-line1 { display: flex; align-items: center; gap: 6px; }
+  .tr-line1 .sender { font-size: 11.5px; }
+  .thread.read .tr-line1 .sender { color: var(--fg-dim); }
+  .tr-line1 .time { margin-left: auto; font-size: 9px; color: var(--fg-faint); }
+  .tr-subject { font-size: 11.5px; color: var(--fg); margin-top: 1px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .thread.read .tr-subject { color: var(--fg-dim); }
+  .tr-snippet { font-size: 9.5px; color: var(--fg-faint); margin-top: 1px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .tr-tags { display: flex; align-items: center; gap: 4px; margin-top: 3px; }
+  .clip { margin-left: auto; color: var(--fg-faint); }
+  .clip .icon { width: 11px; height: 11px; }
+
+  .reading { min-width: 0; display: flex; flex-direction: column; overflow: hidden; }
+  .read-actions { height: 42px; flex: none; display: flex; align-items: center; gap: 4px; padding: 0 14px; border-bottom: 1px solid var(--border-soft); }
+  .action { display: flex; align-items: center; gap: 5px; height: 26px; padding: 0 8px; border-radius: 5px; color: var(--fg-dim); font-size: 10px; }
+  .action:hover { background: var(--bg-hover); color: var(--fg); }
+  .action .icon { width: 13px; height: 13px; }
+  .read-scroll { flex: 1; min-height: 0; overflow: hidden; padding: 16px 22px 0; }
+  .read-head .pills { display: flex; align-items: center; gap: 5px; margin-bottom: 6px; }
+  h2 { font-size: 17px; font-weight: 500; margin: 0 0 11px; color: var(--fg); letter-spacing: -.005em; }
+  .sender-block { display: flex; align-items: center; gap: 10px; padding-bottom: 13px; border-bottom: 1px solid var(--border-soft); }
+  .sender-meta { font-size: 11px; color: var(--fg); }
+  .sender-meta .faint { font-size: 9.5px; }
+  .read-body { max-width: 620px; padding: 14px 0 4px; font-size: 12px; line-height: 1.75; color: var(--fg); }
+  .read-body p { margin: 0 0 10px; }
+  .read-body ol { margin: 0 0 10px; padding-left: 22px; }
+  .read-body li { margin-bottom: 5px; }
+  .read-body b { font-weight: 600; }
+  .quote { border-left: 2px solid var(--border); margin: 14px 0 0; padding: 6px 0 6px 12px; color: var(--fg-faint); font-size: 10.5px; line-height: 1.6; }
+  .why-card { margin-top: 12px; background: rgba(129,162,190,.045); border: 1px solid rgba(129,162,190,.14); border-radius: 8px; padding: 9px 11px; max-width: 620px; }
+  .why-head { display: flex; align-items: center; margin-bottom: 5px; }
+  .why-head .sec-label { color: var(--accent); opacity: .75; }
+  .why-body { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; font-size: 9.5px; color: var(--fg-dim); }
+  .attachments { display: flex; gap: 7px; margin-top: 12px; max-width: 620px; }
+  .att { flex: 1; display: flex; align-items: center; gap: 8px; background: var(--bg-panel); border: 1px solid var(--border-soft); border-radius: 7px; padding: 7px 9px; min-width: 0; }
+  .att .icon { color: var(--fg-faint); width: 13px; height: 13px; }
+  .att b { font-size: 9.5px; font-weight: 400; color: var(--fg-dim); display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .att span { font-size: 8.5px; color: var(--fg-faint); }
+  .att .icon-btn { margin-left: auto; }
+  .thread-foot { display: flex; align-items: center; gap: 8px; margin-top: 12px; padding: 8px 0 12px; border-top: 1px solid var(--border-soft); font-size: 9.5px; color: var(--fg-faint); max-width: 620px; }
+  .reply-compose { flex: none; border-top: 1px solid var(--border-soft); padding: 10px 22px 12px; background: rgba(19,20,21,.18); }
+  .reply-box { display: flex; align-items: center; gap: 8px; height: 38px; border: 1px solid var(--border-soft); background: var(--bg-panel); border-radius: 8px; padding: 0 8px 0 12px; }
+  .reply-box .placeholder { color: var(--fg-faint); font-size: 11px; }
+  .reply-hint { display: flex; align-items: center; gap: 6px; font-size: 9px; color: var(--fg-faint); margin-top: 5px; padding-left: 2px; }
+  .avatars { display: flex; }
+  .avatars span { width: 19px; height: 19px; border-radius: 5px; background: var(--bg-active); border: 1px solid var(--bg); margin-right: -4px; font-size: 7px; display: flex; align-items: center; justify-content: center; color: var(--fg-dim); }
+
+  /* ---------- rules ---------- */
+  .rules-layout { height: 100%; padding: 18px 20px 18px 22px; display: grid; grid-template-columns: minmax(0,1fr) 316px; gap: 20px; overflow: hidden; }
+  .rules-main { min-width: 0; overflow: hidden; }
+  .view-head { display: flex; align-items: flex-start; gap: 16px; padding: 2px 2px 10px; }
+  .view-head h1 { font-size: 20px; margin-top: 4px; }
+  .view-head .sub { font-size: 11px; color: var(--fg-dim); margin-top: 1px; }
+  .view-head .primary { margin-left: auto; margin-top: 4px; }
+  .policy { padding: 12px 14px; background: linear-gradient(180deg, rgba(129,162,190,.045), transparent 70%), var(--bg-panel); }
+  .policy-text { font-size: 11.5px; line-height: 1.68; color: var(--fg); margin: 9px 0 10px; max-width: 700px; }
+  .policy-foot { display: flex; align-items: center; gap: 6px; border-top: 1px solid var(--border-soft); padding-top: 8px; font-size: 9px; }
+  .rules-list { padding: 4px 0; }
+  .rule-row { display: flex; align-items: center; gap: 10px; padding: 7px 12px; border-bottom: 1px solid var(--border-soft); }
+  .rule-row:last-child { border-bottom: 0; }
+  .rule-row:hover { background: var(--bg-hover); }
+  .drag { color: var(--fg-faint); font-size: 10px; letter-spacing: -2px; width: 10px; user-select: none; }
+  .rule-main { flex: 1; min-width: 0; }
+  .rule-name { font-size: 11.5px; color: var(--fg); display: flex; align-items: center; gap: 6px; }
+  .rule-when { font-size: 9.5px; color: var(--fg-dim); margin-top: 1px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .rule-then { font-size: 9.5px; color: var(--fg-faint); margin-top: 1px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .rule-then b { color: var(--accent); font-weight: 400; }
+  .rule-stats { text-align: right; width: 52px; flex: none; }
+  .rule-stats .hit { font-size: 12px; color: var(--fg-dim); }
+  .rule-stats .faint { font-size: 8px; }
+  .toggle { width: 28px; height: 16px; border-radius: 8px; background: rgba(197,200,198,.08); border: 1px solid var(--border-soft); position: relative; flex: none; }
+  .toggle span { position: absolute; top: 2px; left: 2px; width: 10px; height: 10px; border-radius: 50%; background: var(--fg-faint); }
+  .toggle.on { background: rgba(181,189,104,.16); border-color: rgba(181,189,104,.30); }
+  .toggle.on span { left: 14px; background: var(--green); }
+  .suggestion { display: flex; align-items: center; gap: 10px; padding: 8px 12px; margin-top: 8px; border-color: rgba(240,198,116,.18); background: rgba(240,198,116,.035); }
+  .sug-icon { width: 26px; height: 26px; border-radius: 7px; background: rgba(240,198,116,.10); color: var(--yellow); display: flex; align-items: center; justify-content: center; flex: none; }
+  .suggestion b { font-size: 10.5px; font-weight: 400; color: var(--fg); }
+  .suggestion .faint { font-size: 9.5px; }
+  .suggestion .ghost-btn { margin-left: auto; }
+  .rules-side { display: flex; flex-direction: column; gap: 12px; overflow: hidden; }
+  .rules-side .card { padding: 11px 12px; }
+  .kv { display: flex; align-items: center; justify-content: space-between; padding: 3px 0; font-size: 9.5px; color: var(--fg-faint); }
+  .kv b { color: var(--fg-dim); font-weight: 400; }
+  .budget-bar { height: 3px; border-radius: 2px; background: rgba(197,200,198,.07); margin-top: 9px; overflow: hidden; }
+  .budget-bar span { display: block; height: 100%; background: linear-gradient(90deg, var(--accent), var(--green)); border-radius: 2px; }
+  .decision { display: flex; gap: 7px; padding: 6px 0; border-bottom: 1px solid var(--border-soft); font-size: 10px; color: var(--fg-dim); }
+  .decision:last-child { border-bottom: 0; }
+  .decision b { color: var(--fg); font-weight: 400; }
+  .decision .faint { font-size: 8.5px; margin-top: 1px; }
+  .audit .faint { font-size: 9.5px; line-height: 1.55; }
+
+
+  /* ---------- agent ---------- */
+  .agent-view { height: 100%; }
+  .agent-layout { height: 100%; padding: 18px 20px 18px 22px; display: grid; grid-template-columns: 344px minmax(0,1fr); gap: 18px; overflow: hidden; }
+  .agent-side { display: flex; flex-direction: column; gap: 12px; overflow: hidden; }
+  .agent-side .card { padding: 11px 12px; }
+  .agent-ctx-thread { display: flex; gap: 8px; align-items: center; padding: 7px; border-radius: 7px; background: var(--bg-raised); border: 1px solid var(--border-soft); margin-top: 8px; }
+  .agent-ctx-thread .subject { font-size: 10.5px; color: var(--fg); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .agent-ctx-thread .meta { font-size: 8.5px; color: var(--fg-faint); margin-top: 1px; }
+  .agent-ctx-thread .avatar { width: 28px; height: 28px; border-radius: 7px; font-size: 8.5px; }
+  .ctx-row { display: flex; align-items: center; gap: 4px; margin-top: 7px; }
+  .agent-side .search { margin-top: 9px; }
+  .cando { display: flex; flex-direction: column; gap: 4px; font-size: 9.5px; color: var(--fg-dim); }
+  .cando .row { display: flex; align-items: center; gap: 6px; }
+  .cando .ic { width: 14px; height: 14px; border-radius: 4px; display: flex; align-items: center; justify-content: center; flex: none; font-size: 8px; }
+  .cando .yes { color: var(--green); background: rgba(181,189,104,.10); }
+  .cando .no { color: var(--red); background: rgba(204,102,102,.10); }
+  .cando-sep { height: 1px; background: var(--border-soft); margin: 4px 0; }
+  .agent-policy { font-size: 9px; color: var(--fg-faint); line-height: 1.6; }
+  .act-line { display: flex; align-items: center; gap: 7px; padding: 3px 0; font-size: 9.5px; color: var(--fg-dim); }
+  .act-line .faint { margin-left: auto; font-size: 8.5px; }
+  .agent-chat { display: flex; flex-direction: column; min-width: 0; background: var(--bg-panel); border: 1px solid var(--border-soft); border-radius: 10px; overflow: hidden; }
+  .agent-head { height: 44px; flex: none; display: flex; align-items: center; gap: 9px; padding: 0 14px; border-bottom: 1px solid var(--border-soft); }
+  .agent-head .ghost-btn { margin-left: 6px; }
+  .agent-transcript { flex: 1; min-height: 0; overflow: hidden; padding: 12px 16px 6px; display: flex; flex-direction: column; gap: 8px; }
+  .msg { max-width: 88%; }
+  .msg.user { align-self: flex-end; }
+  .msg.agent { align-self: flex-start; }
+  .msg-role { font-size: 8.5px; letter-spacing: .12em; color: var(--fg-faint); margin-bottom: 4px; }
+  .msg.user .msg-role { text-align: right; }
+  .bubble { background: var(--bg-raised); border: 1px solid var(--border-soft); border-radius: 9px; padding: 8px 10px; font-size: 10.5px; line-height: 1.6; color: var(--fg); }
+  .msg.user .bubble { background: rgba(129,162,190,.10); border-color: rgba(129,162,190,.22); }
+  .tool-card { margin-top: 6px; border: 1px solid var(--border-soft); border-radius: 7px; background: rgba(19,20,21,.25); padding: 5px 8px; display: flex; gap: 7px; align-items: center; font-size: 9px; color: var(--fg-dim); }
+  .tool-card .icon { width: 11px; height: 11px; color: var(--accent); }
+  .tool-card .tool-name { color: var(--accent); }
+  .tool-card .tool-meta { margin-left: auto; color: var(--fg-faint); font-size: 8px; }
+  .draft-card { margin-top: 6px; border: 1px solid rgba(129,162,190,.22); border-radius: 8px; background: rgba(129,162,190,.04); padding: 7px 9px; }
+  .code-card { margin-top: 6px; border: 1px solid rgba(129,162,190,.18); border-radius: 8px; background: rgba(19,20,21,.30); padding: 7px 9px; }
+  .draft-head { display: flex; align-items: center; gap: 6px; margin-bottom: 5px; }
+  .draft-head .sec-label { color: var(--accent); opacity: .8; }
+  .draft-body { font-size: 10px; line-height: 1.55; color: var(--fg-dim); }
+  .draft-actions { display: flex; gap: 5px; margin-top: 5px; }
+  .rule-proposal { margin-top: 6px; border: 1px solid rgba(240,198,116,.20); border-radius: 8px; background: rgba(240,198,116,.035); padding: 7px 9px; }
+  .rule-proposal .draft-head .sec-label { color: var(--yellow); }
+  .agent-composer { flex: none; padding: 8px 12px 9px; border-top: 1px solid var(--border-soft); }
+  .agent-input { border: 1px solid var(--border-soft); background: var(--bg); border-radius: 9px; padding: 7px 10px; }
+  .agent-input .line { font-size: 11px; color: var(--fg-faint); }
+  .agent-input .bottom { display: flex; align-items: center; gap: 5px; margin-top: 8px; }
+  .ctx-chip { font-size: 8.5px; color: var(--accent); border: 1px solid rgba(129,162,190,.22); background: rgba(129,162,190,.08); border-radius: 5px; padding: 1px 6px; }
+  .script-code { margin: 6px 0; padding: 7px 9px; background: #17191a; border: 1px solid var(--border-soft); border-radius: 7px; font-size: 9.2px; line-height: 1.5; color: var(--fg-dim); overflow: hidden; white-space: pre; }
+  .script-code .kw { color: var(--magenta); }
+  .script-code .str { color: var(--green); }
+  .script-code .fn { color: var(--accent); }
+  .script-code .cm { color: var(--fg-faint); }
+  .script-card { padding: 8px 12px; margin-bottom: 8px; }
+  .script-foot { display: flex; align-items: center; gap: 6px; font-size: 8.5px; color: var(--fg-faint); border-top: 1px solid var(--border-soft); padding-top: 7px; }
+  .script-foot .link + .link { margin-left: 10px; }
+
+  /* ---------- rail ---------- */
+  .rail-btn { position: relative; width: 32px; height: 32px; border-radius: 8px; display: flex; align-items: center; justify-content: center; color: var(--fg-dim); }
+  .rail-btn:hover { background: var(--bg-hover); color: var(--fg); }
+  .rail-btn.active { background: var(--bg-active); color: var(--accent); }
+  .rail-btn.active::before { content: ""; position: absolute; left: -8px; top: 50%; transform: translateY(-50%); width: 2.5px; height: 15px; border-radius: 2px; background: var(--accent); }
+  .rail-sep { width: 18px; height: 1px; background: var(--border-soft); margin: 3px 0; }
+  .rail .bottom { margin-top: auto; display: flex; flex-direction: column; align-items: center; gap: 6px; }
+  .rail-avatar { width: 28px; height: 28px; border-radius: 8px; background: rgba(129,162,190,.14); color: var(--accent-hi); display: flex; align-items: center; justify-content: center; font-size: 9px; border: 1px solid rgba(129,162,190,.2); }
+
+  /* ---------- toast ---------- */
+  .toast {
+    position: fixed; right: 62px; bottom: 18px; width: 336px; z-index: 40;
+    background: var(--bg-raised); border: 1px solid var(--border); border-radius: 10px;
+    box-shadow: 0 14px 40px rgba(0,0,0,.45); display: none; overflow: hidden;
+  }
+  .toast.show { display: flex; }
+  .toast-stripe { width: 3px; flex: none; background: var(--red); }
+  .toast-body { padding: 10px 12px 11px; flex: 1; min-width: 0; }
+  .toast-head { display: flex; align-items: center; margin-bottom: 4px; }
+  .toast-head .sec-label { color: var(--red); opacity: .85; }
+  .toast-subject { font-size: 12px; color: var(--fg); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .toast-why { font-size: 9.5px; color: var(--fg-faint); margin-top: 2px; }
+  .toast-actions { display: flex; gap: 5px; margin-top: 8px; }
+
+  /* ---------- compose ---------- */
+  .overlay {
+    position: fixed; inset: 0; z-index: 50; display: none; align-items: center; justify-content: center;
+    background: rgba(10,11,12,.58); backdrop-filter: blur(2px);
+  }
+  body[data-view="compose"] .overlay { display: flex; }
+  .compose-modal {
+    width: 720px; max-height: 640px; background: var(--bg-panel); border: 1px solid var(--border);
+    border-radius: 11px; box-shadow: 0 24px 80px rgba(0,0,0,.55); overflow: hidden;
+    display: flex; flex-direction: column;
+  }
+  .compose-head { display: flex; align-items: center; padding: 13px 16px 11px; border-bottom: 1px solid var(--border-soft); }
+  .compose-head h2 { font-size: 16px; margin: 2px 0 0; }
+  .compose-fields { padding: 2px 16px 0; }
+  .field { display: flex; align-items: center; gap: 12px; min-height: 38px; border-bottom: 1px solid var(--border-soft); }
+  .field-label { width: 52px; flex: none; font-size: 8.5px; letter-spacing: .12em; color: var(--fg-faint); }
+  .select { display: flex; align-items: center; gap: 7px; font-size: 11px; color: var(--fg); }
+  .select .icon { width: 12px; height: 12px; color: var(--fg-faint); margin-left: 3px; }
+  .input { flex: 1; min-width: 0; font-size: 11.5px; color: var(--fg); }
+  .input .faint { font-size: 9.5px; }
+  .recipient { display: inline-flex; align-items: center; gap: 5px; background: rgba(129,162,190,.10); border: 1px solid rgba(129,162,190,.18); border-radius: 5px; padding: 1px 6px; font-size: 10.5px; }
+  .recipient .icon { width: 10px; height: 10px; color: var(--fg-faint); }
+  .recipient-hint { font-size: 9px; color: var(--fg-faint); margin: -2px 0 2px 64px; padding-bottom: 5px; }
+  .compose-body { flex: 1; min-height: 244px; padding: 14px 18px 10px 68px; font-size: 12px; line-height: 1.75; color: var(--fg); overflow: hidden; }
+  .compose-body p { margin: 0 0 11px; }
+  .compose-attach { display: flex; align-items: center; gap: 10px; padding: 0 18px 12px 68px; }
+  .att-chip { display: inline-flex; align-items: center; gap: 6px; font-size: 9.5px; color: var(--fg-dim); background: var(--bg-raised); border: 1px solid var(--border-soft); border-radius: 6px; padding: 4px 8px; }
+  .att-chip .icon { width: 11px; height: 11px; color: var(--fg-faint); }
+  .compose-foot { display: flex; align-items: center; gap: 8px; padding: 11px 16px; border-top: 1px solid var(--border-soft); background: rgba(19,20,21,.25); }
+  .send-note { display: flex; align-items: center; gap: 6px; font-size: 9.5px; color: var(--fg-dim); }
+  .send-note .faint { font-size: 9px; }
+  .compose-foot .primary { height: 30px; }
+  .compose-foot .kbd { border-color: rgba(129,162,190,.25); color: rgba(122,166,218,.65); }
+
+  /* subtle scrollbars if anything overflows */
+  ::-webkit-scrollbar { width: 6px; height: 6px; }
+  ::-webkit-scrollbar-thumb { background: rgba(197,200,198,.14); border-radius: 3px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+</style>
+</head>
+<body data-view="daily">
+
+<svg width="0" height="0" style="position:absolute">
+  <defs>
+    <symbol id="i-mail" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3.5 6.5 12 13l8.5-6.5"/></symbol>
+    <symbol id="i-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M19.1 4.9l-1.4 1.4M6.3 17.7l-1.4 1.4"/></symbol>
+    <symbol id="i-sliders" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M4 12h16M4 17h16"/><circle cx="9" cy="7" r="2"/><circle cx="15" cy="12" r="2"/><circle cx="8" cy="17" r="2"/></symbol>
+    <symbol id="i-pulse" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l2-6 4 12 2-6h6"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m15.5 15.5 5 5"/></symbol>
+    <symbol id="i-bell" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9"/><path d="M10 21h4"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 1 0-2.3 6.7"/><path d="M20 4v7h-7"/></symbol>
+    <symbol id="i-archive" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="5" rx="1"/><path d="M5 9v10h14V9M10 13h4"/></symbol>
+    <symbol id="i-clock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+    <symbol id="i-paperclip" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="m8 12 7-7a4 4 0 0 1 6 6l-9 9a6 6 0 0 1-8-8l8-8"/></symbol>
+    <symbol id="i-reply" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9 7 4 12l5 5"/><path d="M4 12h9a7 7 0 0 1 7 7"/></symbol>
+    <symbol id="i-forward" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="m15 7 5 5-5 5"/><path d="M20 12h-9a7 7 0 0 0-7 7"/></symbol>
+    <symbol id="i-more" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></symbol>
+    <symbol id="i-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></symbol>
+    <symbol id="i-chevron-r" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></symbol>
+    <symbol id="i-star" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3 2.8 5.7 6.2.9-4.5 4.4 1.1 6.2-5.6-2.9-5.6 2.9 1.1-6.2L3 9.6l6.2-.9z"/></symbol>
+    <symbol id="i-x" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+    <symbol id="i-send" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="m21 3-7 18-3-8-8-3z"/><path d="M21 3 11 13"/></symbol>
+    <symbol id="i-pencil" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="m4 20 4-1 11-11-3-3L5 16z"/><path d="m14 6 3 3"/></symbol>
+    <symbol id="i-download" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12M7 10l5 5 5-5M4 20h16"/></symbol>
+    <symbol id="i-undo" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9 7 4 12l5 5"/><path d="M4 12h10a6 6 0 0 1 6 6"/></symbol>
+    <symbol id="i-settings" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9 7 7M17 17l2.1 2.1M19.1 4.9 17 7M7 17l-2.1 2.1"/></symbol>
+    <symbol id="i-spark" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v4M12 17v4M3 12h4M17 12h4M5.6 5.6l2.8 2.8M15.6 15.6l2.8 2.8M18.4 5.6l-2.8 2.8M8.4 15.6l-2.8 2.8"/></symbol>
+    <symbol id="i-external" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4h6v6M20 4l-9 9M18 14v5H5V6h5"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 4 4 10-10"/></symbol>
+  </defs>
+</svg>
+
+<div id="app">
+  <!-- ======================= SIDEBAR ======================= -->
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="brand-mark"><svg class="icon"><use href="#i-mail"/></svg></div>
+      <div class="brand-text">
+        <div class="brand-name">MIMAIL</div>
+        <div class="brand-sub">3 inboxes &middot; 3 domains</div>
+      </div>
+      <span class="mock">MOCK</span>
+    </div>
+
+    <button class="compose" data-goto="compose">
+      <svg class="icon"><use href="#i-plus"/></svg>
+      <span>Compose</span>
+      <span class="kbd">c</span>
+    </button>
+
+    <nav class="nav">
+      <a class="nav-item active" data-goto="daily"><svg class="icon"><use href="#i-sun"/></svg><span>Daily</span><span class="nav-badge">3</span></a>
+      <a class="nav-item" data-goto="mail"><svg class="icon"><use href="#i-mail"/></svg><span>Mail</span><span class="nav-count">14</span></a>
+      <a class="nav-item" data-goto="agent"><svg class="icon"><use href="#i-spark"/></svg><span>Agent</span></a>
+      <a class="nav-item" data-goto="rules"><svg class="icon"><use href="#i-sliders"/></svg><span>Rules</span><span class="nav-count">6</span></a>
+      <a class="nav-item"><svg class="icon"><use href="#i-pulse"/></svg><span>Activity</span></a>
+    </nav>
+
+    <div class="section">
+      <div class="section-head"><span>INBOXES</span><button class="ghost-plus">+</button></div>
+
+      <div class="account-row selected">
+        <span class="acct-dot" style="background:var(--magenta)"></span>
+        <div class="acct-meta">
+          <div class="acct-top"><span class="acct-name">Personal</span><span class="acct-count">8</span></div>
+          <div class="acct-addr">milo@milohart.com</div>
+        </div>
+      </div>
+      <div class="folders">
+        <a class="folder active"><span>Inbox</span><span class="count">8</span></a>
+        <a class="folder"><span>Needs action</span><span class="count hot">3</span></a>
+        <a class="folder"><span>Waiting</span><span class="count warm">2</span></a>
+        <a class="folder"><span>Archive</span></a>
+      </div>
+
+      <div class="account-collapsed">
+        <span class="acct-dot" style="background:var(--accent)"></span>
+        <span>Work</span><span class="acct-count">4</span>
+        <span class="chev"><svg class="icon" style="width:11px;height:11px"><use href="#i-chevron-r"/></svg></span>
+      </div>
+      <div class="account-collapsed">
+        <span class="acct-dot" style="background:var(--green)"></span>
+        <span>OSS</span><span class="acct-count">2</span>
+        <span class="chev"><svg class="icon" style="width:11px;height:11px"><use href="#i-chevron-r"/></svg></span>
+      </div>
+    </div>
+
+    <div class="section labels">
+      <div class="section-head"><span>LABELS</span></div>
+      <div class="label-row"><span class="label-dot" style="background:var(--yellow)"></span><span>Client</span><span class="count">7</span></div>
+      <div class="label-row"><span class="label-dot" style="background:var(--green)"></span><span>Finance</span><span class="count">3</span></div>
+      <div class="label-row"><span class="label-dot" style="background:var(--red)"></span><span>Ops</span><span class="count">5</span></div>
+      <div class="label-row"><span class="label-dot" style="background:var(--cyan)"></span><span>Travel</span><span class="count">1</span></div>
+    </div>
+
+    <div class="sidebar-foot">
+      <div class="sync-card">
+        <div class="sync-top"><span class="dot green"></span><span class="sync-title">Synced 2m ago</span><svg class="icon"><use href="#i-refresh"/></svg></div>
+        <div class="sync-sub">edge-01 &middot; maildir &middot; 42 ms</div>
+        <div class="sync-bar"><span></span></div>
+      </div>
+      <div class="smtp-row"><span class="dot green"></span><span>SMTP2GO ready</span><span class="spacer"></span><span>v0.1</span></div>
+    </div>
+  </aside>
+
+  <!-- ======================= MAIN ======================= -->
+  <main class="main">
+    <header class="topbar">
+      <div class="tabs">
+        <button class="tab active" data-goto="daily">DAILY</button>
+        <button class="tab" data-goto="mail">MAIL <span class="tab-count">14</span></button>
+        <button class="tab" data-goto="agent">AGENT</button>
+        <button class="tab" data-goto="rules">RULES</button>
+      </div>
+      <div class="top-actions">
+        <div class="search"><svg class="icon" style="width:13px;height:13px"><use href="#i-search"/></svg><span>Search mail</span><span class="kbd">/</span></div>
+        <button class="icon-btn" title="Notifications"><svg class="icon"><use href="#i-bell"/></svg><span class="badge">3</span></button>
+        <div class="top-divider"></div>
+        <div class="avatar-sm">MH</div>
+      </div>
+    </header>
+
+    <div class="viewport">
+      <!-- ======================= DAILY ======================= -->
+      <section class="view daily-view">
+        <div class="daily-layout">
+          <div class="daily-main">
+            <div class="day-head">
+              <div class="eyebrow">TODAY &nbsp;&middot;&nbsp; 12 DEC</div>
+              <h1>Good afternoon, Milo.</h1>
+              <div class="day-sub">12 new since yesterday &nbsp;&middot;&nbsp; <span class="hot">3 need you</span> &nbsp;&middot;&nbsp; 2 waiting &nbsp;&middot;&nbsp; 18 filed</div>
+            </div>
+
+            <div class="card brief">
+              <div class="card-head">
+                <span class="sec-label">DAILY BRIEF</span>
+                <span class="model-pill"><span class="dot green"></span>deepseek &middot; 1.2s</span>
+                <span class="spacer"></span>
+                <button class="icon-btn small" title="Ask agent about today"><svg class="icon" style="width:13px;height:13px"><use href="#i-spark"/></svg></button>
+                <button class="icon-btn small" title="Regenerate"><svg class="icon" style="width:13px;height:13px"><use href="#i-refresh"/></svg></button>
+              </div>
+              <p>Three things need you before the end of the day. Sarah needs sign-off on two contract clauses by <b>15:00</b>, and the production deploy has failed three times since 09:10. Mom asked about Sunday lunch &mdash; no rush, but she&rsquo;s waiting. Everything else has been filed or is waiting on someone else.</p>
+              <div class="brief-foot">
+                <span class="chip red">3 need you</span>
+                <span class="chip yellow">2 deadlines</span>
+                <span class="chip">5 FYI</span>
+                <span class="chip dim">18 filed</span>
+                <span class="spacer"></span>
+                <span class="faint" style="font-size:9px">updated 14:04</span>
+              </div>
+            </div>
+
+            <div class="sec-row">
+              <span class="sec-label">NEEDS YOU</span><span class="count-pill">3</span>
+              <span class="spacer"></span><button class="link">Why these?</button>
+            </div>
+
+            <div class="needs">
+              <article class="mail-card urgent">
+                <div class="prio-stripe"></div>
+                <div class="avatar" style="--a:var(--red)">SC</div>
+                <div class="mc-main">
+                  <div class="mc-top"><span class="sender">Sarah Chen</span><span class="pill urgent">URGENT</span><span class="pill ghost">due 15:00</span><span class="time">14:02</span></div>
+                  <div class="mc-subject">Contract redlines &mdash; final before 3pm</div>
+                  <div class="mc-why">Two clauses need your sign-off; she&rsquo;s blocked until then.</div>
+                </div>
+                <div class="mc-side"><span class="tag">client</span><span class="tag account-tag">work</span><button class="mini">Open</button></div>
+              </article>
+
+              <article class="mail-card urgent">
+                <div class="prio-stripe"></div>
+                <div class="avatar" style="--a:var(--red)">BK</div>
+                <div class="mc-main">
+                  <div class="mc-top"><span class="sender">Buildkite</span><span class="pill urgent">URGENT</span><span class="pill ghost">ops</span><span class="time">13:48</span></div>
+                  <div class="mc-subject">Deploy failed: api-gateway / prod</div>
+                  <div class="mc-why">Third failure today; rollback available. No action taken.</div>
+                </div>
+                <div class="mc-side"><span class="tag">ops</span><span class="tag account-tag">work</span></div>
+              </article>
+
+              <article class="mail-card high">
+                <div class="prio-stripe"></div>
+                <div class="avatar" style="--a:var(--yellow)">M</div>
+                <div class="mc-main">
+                  <div class="mc-top"><span class="sender">Mom</span><span class="pill high">HIGH</span><span class="pill ghost">personal</span><span class="time">12:20</span></div>
+                  <div class="mc-subject">Sunday lunch?</div>
+                  <div class="mc-why">Asked directly; waiting on your reply.</div>
+                </div>
+                <div class="mc-side"><span class="tag">personal</span><span class="tag account-tag">home</span></div>
+              </article>
+            </div>
+
+            <div class="sec-row">
+              <span class="sec-label">WAITING ON</span><span class="count-pill">2</span>
+              <span class="spacer"></span><span class="faint" style="font-size:9px">you replied, no response</span>
+            </div>
+            <div class="waiting">
+              <div class="wait-row"><span class="dot yellow"></span><div><b>Acme legal</b> &mdash; Re: Q1 renewal &middot; you replied 2d ago</div><span class="time">waiting 2d</span></div>
+              <div class="wait-row"><span class="dot cyan"></span><div><b>Harbor Clinic</b> &mdash; lab results ready &middot; appointment Mon 09:00</div><span class="time">waiting 4h</span></div>
+            </div>
+
+            <div class="card filtered">
+              <span class="dot"></span>
+              <div><b>18 newsletters and notifications</b> were filed automatically. <span class="faint">2 may be wrong.</span></div>
+              <button class="link">Review</button>
+              <button class="icon-btn tiny" title="Undo"><svg class="icon" style="width:12px;height:12px"><use href="#i-undo"/></svg></button>
+            </div>
+
+            <div class="daily-foot">
+              <span><b>j</b><b>k</b> move</span>
+              <span><b>&#8629;</b> open</span>
+              <span><b>e</b> archive</span>
+              <span><b>c</b> compose</span>
+              <span class="spacer"></span>
+              <span>all times local &middot; synced 2m ago</span>
+            </div>
+          </div>
+
+          <aside class="day-side">
+            <div class="card stat-card">
+              <div class="card-head"><span class="sec-label">TODAY</span><span class="spacer"></span><span class="faint" style="font-size:9px">so far</span></div>
+              <div class="stats-grid">
+                <div><div class="stat-num">12</div><div class="stat-label">received</div></div>
+                <div><div class="stat-num red">3</div><div class="stat-label">need you</div></div>
+                <div><div class="stat-num green">18</div><div class="stat-label">filed</div></div>
+                <div><div class="stat-num">1</div><div class="stat-label">sent</div></div>
+              </div>
+              <div class="bars">
+                <span style="--h:18%"></span><span style="--h:30%"></span><span style="--h:22%"></span><span style="--h:48%"></span>
+                <span style="--h:38%"></span><span style="--h:82%"></span><span style="--h:66%"></span><span style="--h:54%"></span>
+                <span style="--h:40%"></span><span style="--h:62%"></span><span style="--h:34%"></span><span style="--h:26%"></span>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-head"><span class="sec-label">DEADLINES</span><span class="spacer"></span><span class="faint" style="font-size:9px">next 7d</span></div>
+              <div class="deadline"><span class="date-chip today">TODAY</span><div><b>15:00</b> &nbsp;Contract sign-off</div></div>
+              <div class="deadline"><span class="date-chip">19 DEC</span><div><b>Fly.io</b> &nbsp;invoice #INV-2291</div></div>
+              <div class="deadline"><span class="date-chip">MON</span><div><b>09:00</b> &nbsp;Clinic appointment</div></div>
+            </div>
+
+            <div class="card">
+              <div class="card-head"><span class="sec-label">ACCOUNTS</span><span class="spacer"></span><span class="dot green"></span></div>
+              <div class="acct-line"><span class="dot" style="background:var(--magenta)"></span><span class="name">Personal</span><span class="when">2m</span><span class="count">8 unread</span></div>
+              <div class="acct-line"><span class="dot" style="background:var(--accent)"></span><span class="name">Work</span><span class="when">2m</span><span class="count">4 unread</span></div>
+              <div class="acct-line"><span class="dot" style="background:var(--green)"></span><span class="name">OSS</span><span class="when">3m</span><span class="count">2 unread</span></div>
+            </div>
+
+            <div class="card">
+              <div class="card-head"><span class="sec-label">SERVER ARCHIVE</span><span class="spacer"></span><span class="faint" style="font-size:9px">backup</span></div>
+              <div class="kv"><span>used</span><b>118 GB / 250 GB</b></div>
+              <div class="budget-bar"><span style="width:47%"></span></div>
+              <div class="faint" style="margin-top:6px;font-size:9px">storage cap &middot; oldest pruned first</div>
+            </div>
+
+            <div class="card">
+              <div class="card-head"><span class="sec-label">RULE HITS</span><span class="spacer"></span><span class="faint" style="font-size:9px">30d</span></div>
+              <div class="hit-line"><span>VIP people</span><span class="hit-bar"><span style="width:38%"></span></span><span class="n">12</span></div>
+              <div class="hit-line"><span>Ops alerts</span><span class="hit-bar"><span style="width:72%"></span></span><span class="n">31</span></div>
+              <div class="hit-line"><span>Newsletters</span><span class="hit-bar"><span style="width:96%"></span></span><span class="n">146</span></div>
+            </div>
+          </aside>
+        </div>
+      </section>
+
+      <!-- ======================= MAIL ======================= -->
+      <section class="view mail-view">
+        <div class="mail-layout">
+          <div class="mail-list">
+            <div class="list-head">
+              <div class="search list-search"><svg class="icon" style="width:13px;height:13px"><use href="#i-search"/></svg><span>Search this inbox</span><span class="kbd">/</span></div>
+              <div class="filters">
+                <button class="filter active">All</button>
+                <button class="filter">Unread</button>
+                <button class="filter">Needs action</button>
+                <button class="filter">Attachments</button>
+                <span class="spacer"></span>
+                <button class="icon-btn tiny"><svg class="icon" style="width:13px;height:13px"><use href="#i-sliders"/></svg></button>
+              </div>
+            </div>
+            <div class="list-meta"><span>TODAY &middot; 9 MESSAGES</span><span class="spacer"></span><span>NEWEST FIRST</span></div>
+
+            <div class="threads">
+              <button class="thread selected">
+                <span class="unread"></span><span class="avatar sm" style="--a:var(--red)">SC</span>
+                <div class="tr-main">
+                  <div class="tr-line1"><span class="sender">Sarah Chen</span><span class="time">14:02</span></div>
+                  <div class="tr-subject">Contract redlines &mdash; final before 3pm</div>
+                  <div class="tr-snippet">Two clauses need your sign-off; she&rsquo;s blocked until then.</div>
+                  <div class="tr-tags"><span class="pill urgent">URGENT</span><span class="tag">client</span><span class="clip"><svg class="icon"><use href="#i-paperclip"/></svg></span></div>
+                </div>
+              </button>
+
+              <button class="thread">
+                <span class="unread"></span><span class="avatar sm" style="--a:var(--red)">BK</span>
+                <div class="tr-main">
+                  <div class="tr-line1"><span class="sender">Buildkite</span><span class="time">13:48</span></div>
+                  <div class="tr-subject">Deploy failed: api-gateway / prod</div>
+                  <div class="tr-snippet">Third failure today. Rollback is available; no action taken.</div>
+                  <div class="tr-tags"><span class="pill urgent">URGENT</span><span class="tag">ops</span><span class="tag">work</span></div>
+                </div>
+              </button>
+
+              <button class="thread">
+                <span class="unread"></span><span class="avatar sm" style="--a:var(--yellow)">M</span>
+                <div class="tr-main">
+                  <div class="tr-line1"><span class="sender">Mom</span><span class="time">12:20</span></div>
+                  <div class="tr-subject">Sunday lunch?</div>
+                  <div class="tr-snippet">Asked directly; waiting on your reply.</div>
+                  <div class="tr-tags"><span class="pill high">HIGH</span><span class="tag">personal</span></div>
+                </div>
+              </button>
+
+              <button class="thread read">
+                <span class="unread"></span><span class="avatar sm" style="--a:var(--cyan)">AR</span>
+                <div class="tr-main">
+                  <div class="tr-line1"><span class="sender">Ana Ruiz</span><span class="time">11:34</span></div>
+                  <div class="tr-subject">Re: Q1 renewal &mdash; signed PDF attached</div>
+                  <div class="tr-snippet">Signed copy attached. Thanks for the quick turnaround.</div>
+                  <div class="tr-tags"><span class="pill normal">NORMAL</span><span class="tag">client</span><span class="clip"><svg class="icon"><use href="#i-paperclip"/></svg></span></div>
+                </div>
+              </button>
+
+              <button class="thread">
+                <span class="unread"></span><span class="avatar sm" style="--a:var(--yellow)">HC</span>
+                <div class="tr-main">
+                  <div class="tr-line1"><span class="sender">Harbor Clinic</span><span class="time">10:12</span></div>
+                  <div class="tr-subject">Your lab results are ready</div>
+                  <div class="tr-snippet">Results are available in the portal. Appointment Monday 09:00.</div>
+                  <div class="tr-tags"><span class="pill high">HIGH</span><span class="tag">personal</span></div>
+                </div>
+              </button>
+
+              <button class="thread read">
+                <span class="unread"></span><span class="avatar sm" style="--a:var(--green)">FL</span>
+                <div class="tr-main">
+                  <div class="tr-line1"><span class="sender">Fly.io</span><span class="time">09:58</span></div>
+                  <div class="tr-subject">Invoice #INV-2291 due 19 Dec</div>
+                  <div class="tr-snippet">Your December invoice is ready. $412.00 due 19 December.</div>
+                  <div class="tr-tags"><span class="pill low">LOW</span><span class="tag">finance</span></div>
+                </div>
+              </button>
+
+              <button class="thread read">
+                <span class="unread"></span><span class="avatar sm" style="--a:var(--magenta)">GH</span>
+                <div class="tr-main">
+                  <div class="tr-line1"><span class="sender">GitHub</span><span class="time">09:31</span></div>
+                  <div class="tr-subject">[spindle] PR #482 review requested</div>
+                  <div class="tr-snippet">Ana Ruiz requested your review on &ldquo;Add attachment store&rdquo;.</div>
+                  <div class="tr-tags"><span class="pill low">LOW</span><span class="tag">oss</span></div>
+                </div>
+              </button>
+
+              <button class="thread read">
+                <span class="unread"></span><span class="avatar sm" style="--a:var(--green)">ST</span>
+                <div class="tr-main">
+                  <div class="tr-line1"><span class="sender">Stripe</span><span class="time">08:44</span></div>
+                  <div class="tr-subject">Receipt for Northstar Cloud &mdash; $412.00</div>
+                  <div class="tr-snippet">Payment received. Receipt #2451-8890 is attached.</div>
+                  <div class="tr-tags"><span class="pill low">LOW</span><span class="tag">finance</span></div>
+                </div>
+              </button>
+
+              <button class="thread read">
+                <span class="unread"></span><span class="avatar sm" style="--a:var(--fg-dim)">LN</span>
+                <div class="tr-main">
+                  <div class="tr-line1"><span class="sender">Linear</span><span class="time">07:12</span></div>
+                  <div class="tr-subject">Your team&rsquo;s week in review</div>
+                  <div class="tr-snippet">12 issues closed, 4 shipped. See what moved this week.</div>
+                  <div class="tr-tags"><span class="pill low">NOISE</span></div>
+                </div>
+              </button>
+            </div>
+          </div>
+
+          <div class="reading">
+            <div class="read-actions">
+              <button class="action"><svg class="icon"><use href="#i-reply"/></svg>Reply</button>
+              <button class="action"><svg class="icon"><use href="#i-forward"/></svg>Forward</button>
+              <span style="width:8px"></span>
+              <button class="action"><svg class="icon"><use href="#i-archive"/></svg>Archive</button>
+              <button class="action"><svg class="icon"><use href="#i-clock"/></svg>Snooze</button>
+              <button class="action"><svg class="icon"><use href="#i-sliders"/></svg>Label</button>
+              <span style="width:6px"></span>
+              <button class="action"><svg class="icon"><use href="#i-spark"/></svg>Ask agent</button>
+              <button class="action"><svg class="icon"><use href="#i-external"/></svg>HTML</button>
+              <span class="spacer"></span>
+              <span class="faint" style="font-size:9px">1 of 3</span>
+              <button class="icon-btn tiny"><svg class="icon" style="width:13px;height:13px"><use href="#i-more"/></svg></button>
+            </div>
+
+            <div class="read-scroll">
+              <div class="read-head">
+                <div class="pills">
+                  <span class="pill urgent">URGENT</span><span class="pill ghost">due 15:00</span>
+                  <span class="tag">client</span><span class="tag">work</span>
+                </div>
+                <h2>Contract redlines &mdash; final before 3pm</h2>
+                <div class="sender-block">
+                  <div class="avatar lg" style="--a:var(--red)">SC</div>
+                  <div class="sender-meta">
+                    <div><b>Sarah Chen</b> <span class="faint">&lt;sarah@northstar.dev&gt;</span></div>
+                    <div class="faint">to me &middot; 14:02 &middot; <span class="accent">3 messages</span></div>
+                  </div>
+                  <span class="spacer"></span>
+                  <button class="icon-btn small"><svg class="icon" style="width:13px;height:13px"><use href="#i-star"/></svg></button>
+                </div>
+              </div>
+
+              <div class="read-body">
+                <p>Hi Milo,</p>
+                <p>Attached are the final redlines from counsel. Two items still need your call before we send:</p>
+                <ol>
+                  <li><b>Section 4.2</b> &mdash; the 30-day termination window. They&rsquo;ll accept 45 if we drop the audit clause.</li>
+                  <li><b>Section 7.1</b> &mdash; data residency. They want eu-west only; we currently list us-east as a fallback.</li>
+                </ol>
+                <p>If you can approve both by <b>3pm</b>, we can execute today. Otherwise it slips to January.</p>
+                <p>Thanks,<br>Sarah</p>
+                <div class="quote">On 12 Dec at 09:14, Milo Hart wrote:<br>Can we keep the 30-day window? Legal is firm on that.</div>
+              </div>
+
+              <div class="why-card">
+                <div class="why-head"><span class="sec-label">WHY THIS IS URGENT</span><span class="spacer"></span><button class="link">Correct</button></div>
+                <div class="why-body">
+                  <span class="pill ghost">VIP client</span> hard rule
+                  <span class="faint">&middot;</span>
+                  <span class="pill ghost">deadline</span> 15:00 detected
+                  <span class="faint">&middot;</span>
+                  model <b style="color:var(--fg)">0.96</b>
+                  <span class="faint">&middot;</span> direct recipient
+                </div>
+              </div>
+
+              <div class="attachments">
+                <div class="att"><svg class="icon"><use href="#i-paperclip"/></svg><div style="min-width:0"><b>Northstar_MSA_redlines_v4.pdf</b><span>284 KB &middot; PDF</span></div><button class="icon-btn tiny"><svg class="icon" style="width:12px;height:12px"><use href="#i-download"/></svg></button></div>
+                <div class="att"><svg class="icon"><use href="#i-paperclip"/></svg><div style="min-width:0"><b>counsel-notes.md</b><span>4 KB &middot; Markdown</span></div><button class="icon-btn tiny"><svg class="icon" style="width:12px;height:12px"><use href="#i-download"/></svg></button></div>
+              </div>
+
+              <div class="thread-foot">
+                <div class="avatars"><span>SC</span><span>MH</span><span>SC</span></div>
+                <span>2 earlier messages in this thread</span>
+                <span class="spacer"></span>
+                <button class="link">Expand</button>
+              </div>
+            </div>
+            <div class="reply-compose">
+              <div class="reply-box">
+                <span class="placeholder">Reply to Sarah&hellip;</span>
+                <span class="spacer"></span>
+                <button class="icon-btn tiny"><svg class="icon" style="width:12px;height:12px"><use href="#i-paperclip"/></svg></button>
+                <button class="mini">Reply</button>
+              </div>
+              <div class="reply-hint"><span class="kbd">&#8984;&#9166;</span> to send <span class="faint">&middot;</span> plaintext <span class="faint">&middot;</span> SMTP2GO</div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ======================= AGENT ======================= -->
+      <section class="view agent-view">
+        <div class="agent-layout">
+          <aside class="agent-side">
+            <div class="card">
+              <div class="card-head"><span class="sec-label">CONTEXT</span><span class="spacer"></span><button class="link" style="font-size:9px">Clear</button></div>
+              <div class="agent-ctx-thread">
+                <div class="avatar" style="--a:var(--red)">SC</div>
+                <div style="min-width:0">
+                  <div class="subject">Contract redlines &mdash; final before 3pm</div>
+                  <div class="meta">Sarah Chen &middot; 3 messages &middot; 2 attachments</div>
+                </div>
+              </div>
+              <div class="ctx-row"><span class="pill urgent sm">URGENT</span><span class="tag">client</span><span class="tag">work</span></div>
+              <div class="search"><svg class="icon" style="width:12px;height:12px"><use href="#i-plus"/></svg><span>Add context&hellip;</span><span class="kbd">@</span></div>
+            </div>
+
+            <div class="card">
+              <div class="card-head"><span class="sec-label">CAN DO</span><span class="spacer"></span><span class="dot green"></span></div>
+              <div class="cando">
+                <div class="row"><span class="ic yes">&#10003;</span>search &amp; read all accounts</div>
+                <div class="row"><span class="ic yes">&#10003;</span>answer questions, cite messages</div>
+                <div class="row"><span class="ic yes">&#10003;</span>draft &amp; edit replies</div>
+                <div class="row"><span class="ic yes">&#10003;</span>label, archive, snooze, priority</div>
+                <div class="row"><span class="ic yes">&#10003;</span>run code &middot; write &amp; test rules</div>
+                <div class="cando-sep"></div>
+                <div class="row" style="color:var(--red)"><span class="ic no">&times;</span>send mail</div>
+                <div class="row" style="color:var(--red)"><span class="ic no">&times;</span>permanently delete mail</div>
+                <div class="row" style="color:var(--red)"><span class="ic no">&times;</span>run shell or browse the web</div>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-head"><span class="sec-label">RECENT ACTIONS</span><span class="spacer"></span><button class="link" style="font-size:9px">Undo</button></div>
+              <div class="act-line"><span class="dot green"></span>read 3 messages<span class="faint">2m</span></div>
+              <div class="act-line"><span class="dot green"></span>drafted a reply<span class="faint">2m</span></div>
+              <div class="act-line"><span class="dot yellow"></span>proposed a script rule<span class="faint">1m</span></div>
+            </div>
+
+            <div class="card">
+              <div class="card-head"><span class="sec-label">DRAFTS</span><span class="spacer"></span><button class="link" style="font-size:9px">New</button></div>
+              <div class="act-line"><span class="dot accent"></span>Reply to Sarah &middot; v1<span class="faint">2m</span></div>
+              <div class="act-line"><span class="dot"></span>Follow-up to Ana<span class="faint">1d</span></div>
+            </div>
+
+            <div class="card">
+              <div class="card-head"><span class="sec-label">AGENT POLICY</span><span class="spacer"></span><span class="dot green"></span></div>
+              <div class="agent-policy">Single actions are undoable. Bulk actions and trash need confirmation. Rule changes are audited and undoable. Every code run and host call is logged.</div>
+              <div class="kv" style="margin-top:7px"><span>session</span><b>12 &middot; 41k tokens</b></div>
+              <div class="kv"><span>host calls</span><b>6</b></div>
+              <div class="kv"><span>model</span><b>deepseek-v4</b></div>
+            </div>
+          </aside>
+
+          <div class="agent-chat">
+            <div class="agent-head">
+              <svg class="icon" style="width:15px;height:15px"><use href="#i-spark"/></svg>
+              <span class="sec-label">AGENT</span>
+              <span class="model-pill"><span class="dot green"></span>deepseek-v4</span>
+              <span class="spacer"></span>
+              <span class="faint" style="font-size:9px">session 12</span>
+              <button class="ghost-btn" style="height:24px">New chat</button>
+            </div>
+
+            <div class="agent-transcript">
+              <div class="msg user">
+                <div class="msg-role">YOU</div>
+                <div class="bubble">Sarah needs approval on the redlines by 3. What changed, and can you draft a reply?</div>
+              </div>
+
+              <div class="msg agent">
+                <div class="msg-role">AGENT &middot; 2s</div>
+                <div class="bubble">Two changes: 4.2 to 45 days if we drop the audit clause; 7.1 stays eu-west only.
+                  <div class="code-card">
+                    <div class="draft-head"><span class="sec-label">CODE MODE</span><span class="pill ghost sm">RUN 38MS</span><span class="spacer"></span><span class="tag">psychoscript</span></div>
+                    <div class="script-code">const t = await mail.getThread(<span class="str">"sarah-contract"</span>);
+const d = await mail.draftReply(t.id, { body: <span class="str">"4.2 OK at 45 days; drop audit clause."</span> });
+<span class="kw">return</span> { draftId: d.id };</div>
+                    <div class="script-foot" style="border-top:0;padding-top:2px"><span class="dot green"></span>2 host calls<span class="spacer"></span><button class="link">Run</button><button class="link">Save as rule</button></div>
+                  </div>
+                  <div class="draft-card">
+                    <div class="draft-head"><span class="sec-label">DRAFT REPLY</span><span class="pill ghost sm">NOT SENT</span><span class="spacer"></span><span class="faint" style="font-size:8px">v1</span></div>
+                    <div class="draft-body">Hi Sarah &mdash; 4.2 is fine at 45 days; drop the audit clause. 7.1 stays eu-west only. &mdash; Milo</div>
+                    <div class="draft-actions"><button class="mini">Open in composer</button><button class="mini">Check spelling</button><button class="mini">Revise</button></div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="msg user">
+                <div class="msg-role">YOU</div>
+                <div class="bubble">Also, GitHub notifications keep landing in Needs You. Rule?</div>
+              </div>
+
+              <div class="msg agent">
+                <div class="msg-role">AGENT &middot; 3s</div>
+                <div class="bubble">I can file them under OSS/FYI and never notify. Tested against 12 recent notifications:
+                  <div class="rule-proposal">
+                    <div class="draft-head"><span class="sec-label">RULE SAVED &middot; UNDO</span><span class="pill ghost sm">JS</span><span class="spacer"></span><span class="tag">agent</span></div>
+                    <div class="script-code"><span class="kw">const</span> m = input;
+<span class="kw">if</span> (m.from.domain === <span class="str">"github.com"</span> &amp;&amp; m.list_id) {
+  <span class="kw">await</span> mail.label(m.id, [<span class="str">"oss"</span>]);
+  <span class="kw">await</span> mail.archive(m.id);
+  <span class="kw">return</span> { priority: <span class="str">"low"</span>, notify: <span class="kw">false</span> };
+}</div>
+                    <div class="script-foot" style="border-top:0;padding-top:2px"><span class="dot green"></span>trigger: ingest &middot; same mail API &middot; 12/12 matched</div>
+                    <div class="draft-actions"><button class="mini">Undo</button><button class="mini">View rule</button><button class="mini">Disable</button><button class="mini">Edit</button></div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="agent-composer">
+              <div class="agent-input">
+                <div class="line">Ask about this thread, search all mail, or ask for a rule&hellip;</div>
+                <div class="bottom">
+                  <span class="ctx-chip">Sarah &mdash; Contract redlines &times;</span>
+                  <span class="ctx-chip">Work &times;</span>
+                  <span class="spacer"></span>
+                  <button class="icon-btn tiny"><svg class="icon" style="width:12px;height:12px"><use href="#i-paperclip"/></svg></button>
+                  <button class="primary" style="height:26px;padding:0 10px">Ask</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ======================= RULES ======================= -->
+      <section class="view rules-view">
+        <div class="rules-layout">
+          <div class="rules-main">
+            <div class="view-head">
+              <div>
+                <div class="eyebrow">RULES &amp; PRIORITIES</div>
+                <h1>Teach the client how to think.</h1>
+                <div class="sub">Fixed rules decide first. The model fills in judgement. You can always override.</div>
+              </div>
+              <button class="primary"><svg class="icon" style="width:13px;height:13px"><use href="#i-plus"/></svg>New rule</button>
+            </div>
+
+            <div class="card policy">
+              <div class="card-head">
+                <span class="sec-label">MODEL POLICY BRIEF</span>
+                <span class="model-pill">sent with every batch</span>
+                <span class="spacer"></span>
+                <button class="icon-btn small"><svg class="icon" style="width:12px;height:12px"><use href="#i-pencil"/></svg></button>
+              </div>
+              <div class="policy-text">Treat anyone I&rsquo;ve emailed in the last 14 days as important. Never notify me for receipts, shipping, or newsletters. Anything mentioning a deadline within 48 hours is urgent. Escalate production alerts from Buildkite and Fly.io. When in doubt, leave it for the daily brief.</div>
+              <div class="policy-foot"><span class="faint">41 tokens &middot; editable in policy.md</span><span class="spacer"></span><span class="pill ghost">model cannot lower hard rules</span></div>
+            </div>
+
+            <div class="sec-row" style="margin-top:14px">
+              <span class="sec-label">STORED PROGRAMS</span><span class="count-pill">1</span>
+              <span class="spacer"></span><button class="link">New program</button>
+            </div>
+
+            <div class="card script-card">
+              <div class="card-head">
+                <span class="sec-label">GITHUB_NOTIFICATIONS.JS</span><span class="pill ghost sm">JS</span>
+                <span class="spacer"></span><span class="tag">agent</span><span class="tag">v3</span>
+                <button class="toggle on"><span></span></button>
+              </div>
+              <div class="script-code"><span class="kw">const</span> m = input;
+<span class="kw">if</span> (m.from.domain === <span class="str">"github.com"</span> &amp;&amp; m.list_id) {
+  <span class="kw">await</span> mail.label(m.id, [<span class="str">"oss"</span>]);
+  <span class="kw">await</span> mail.archive(m.id);
+  <span class="kw">return</span> { priority: <span class="str">"low"</span>, notify: <span class="kw">false</span> };
+}
+<span class="kw">return</span> <span class="kw">null</span>;</div>
+              <div class="script-foot"><span class="dot green"></span>psychoscript &middot; same API as agent &middot; trigger: ingest &middot; 12 msgs &middot; 0 errors<span class="spacer"></span><button class="link">View tests</button><button class="link">Rollback</button></div>
+            </div>
+
+            <div class="sec-row">
+              <span class="sec-label">QUICK RULES &middot; COMPILED TO PROGRAMS</span><span class="count-pill">4</span>
+              <span class="spacer"></span><span class="faint" style="font-size:9px">same mail API &middot; drag to reorder</span>
+            </div>
+
+            <div class="card rules-list">
+              <div class="rule-row">
+                <span class="drag">&vellip;</span>
+                <div class="rule-main">
+                  <div class="rule-name">VIP clients <span class="pill ghost sm">HARD</span></div>
+                  <div class="rule-when">from in sarah@northstar.dev, ana@acme.com &middot; no list-id</div>
+                  <div class="rule-then">&rarr; <b>urgent</b> &middot; label client &middot; notify</div>
+                </div>
+                <div class="rule-stats"><div class="hit">12</div><div class="faint">hits / 30d</div></div>
+                <button class="toggle on"><span></span></button>
+              </div>
+
+              <div class="rule-row">
+                <span class="drag">&vellip;</span>
+                <div class="rule-main">
+                  <div class="rule-name">Ops alerts <span class="pill ghost sm">HARD</span></div>
+                  <div class="rule-when">from_domain buildkite.com or subject ~ /deploy failed|prod/</div>
+                  <div class="rule-then">&rarr; <b>urgent</b> &middot; label ops &middot; notify &middot; never archive</div>
+                </div>
+                <div class="rule-stats"><div class="hit">31</div><div class="faint">hits / 30d</div></div>
+                <button class="toggle on"><span></span></button>
+              </div>
+
+              <div class="rule-row">
+                <span class="drag">&vellip;</span>
+                <div class="rule-main">
+                  <div class="rule-name">Direct to me <span class="pill ghost sm">FLOOR</span></div>
+                  <div class="rule-when">to contains milo@ &middot; no list-id</div>
+                  <div class="rule-then">&rarr; at least <b>normal</b> &middot; model may raise</div>
+                </div>
+                <div class="rule-stats"><div class="hit">89</div><div class="faint">hits / 30d</div></div>
+                <button class="toggle on"><span></span></button>
+              </div>
+
+              <div class="rule-row">
+                <span class="drag">&vellip;</span>
+                <div class="rule-main">
+                  <div class="rule-name">Receipts &amp; invoices <span class="pill ghost sm">FLOOR</span></div>
+                  <div class="rule-when">from_domain stripe.com, fly.io &middot; subject ~ /receipt|invoice/</div>
+                  <div class="rule-then">&rarr; <b>low</b> &middot; label finance &middot; no notify &middot; archive 7d</div>
+                </div>
+                <div class="rule-stats"><div class="hit">8</div><div class="faint">hits / 30d</div></div>
+                <button class="toggle on"><span></span></button>
+              </div>
+            </div>
+
+            <div class="card suggestion">
+              <div class="sug-icon"><svg class="icon" style="width:14px;height:14px"><use href="#i-spark"/></svg></div>
+              <div>
+                <b>You moved 6 GitHub notifications to FYI this week.</b>
+                <div class="faint">Create a rule and stop classifying them?</div>
+              </div>
+              <button class="ghost-btn">Dismiss</button>
+              <button class="primary small">Ask agent</button>
+            </div>
+          </div>
+
+          <aside class="rules-side">
+            <div class="card">
+              <div class="card-head"><span class="sec-label">DECISION MODEL</span><span class="spacer"></span><span class="dot green"></span></div>
+              <div class="kv"><span>model</span><b>deepseek-v4-flash</b></div>
+              <div class="kv"><span>schema</span><b>priority.v4</b></div>
+              <div class="kv"><span>batch</span><b>20 messages</b></div>
+              <div class="kv"><span>confidence floor</span><b>0.60</b></div>
+              <div class="kv"><span>budget</span><b>184k / 200k tokens</b></div>
+              <div class="budget-bar"><span style="width:92%"></span></div>
+              <div class="faint" style="margin-top:8px;font-size:9px">new mail only &middot; bodies on &middot; no tools</div>
+            </div>
+
+            <div class="card">
+              <div class="card-head"><span class="sec-label">MODEL RULES</span><span class="spacer"></span><button class="link" style="font-size:9px">Edit</button></div>
+              <div class="decision"><span class="pill high sm">OPS</span><div><b>Production alerts are urgent</b><div class="faint">agent &middot; tested 20 &middot; 18 agree</div></div></div>
+              <div class="decision"><span class="pill low sm">FYI</span><div><b>GitHub notifications are FYI</b><div class="faint">agent &middot; tested 12 &middot; 12 agree</div></div></div>
+            </div>
+
+            <div class="card">
+              <div class="card-head"><span class="sec-label">RECENT DECISIONS</span><span class="spacer"></span><button class="link" style="font-size:9px">All</button></div>
+              <div class="decision"><span class="pill urgent sm">URGENT</span><div><b>Buildkite</b> deploy failed<div class="faint">ops-alerts + model 0.96 &middot; 2m</div></div></div>
+              <div class="decision"><span class="pill urgent sm">URGENT</span><div><b>Sarah Chen</b> contract<div class="faint">vip-clients + deadline &middot; 0.94 &middot; 8m</div></div></div>
+              <div class="decision"><span class="pill high sm">HIGH</span><div><b>Harbor Clinic</b> results<div class="faint">model 0.81 &middot; no rule &middot; 1h</div></div></div>
+              <div class="decision"><span class="pill low sm">LOW</span><div><b>Stripe</b> receipt<div class="faint">receipts floor &middot; model 0.90 &middot; 2h</div></div></div>
+            </div>
+
+            <div class="card">
+              <div class="card-head"><span class="sec-label">GUARDRAILS</span><span class="spacer"></span><span class="dot green"></span></div>
+              <div class="kv"><span>tools</span><b>none</b></div>
+              <div class="kv"><span>output</span><b>schema-validated</b></div>
+              <div class="kv"><span>hard rules</span><b>cannot be lowered</b></div>
+              <div class="kv"><span>mail content</span><b>untrusted</b></div>
+              <div class="kv"><span>HTML</span><b>browser hand-off</b></div>
+            </div>
+
+            <div class="card audit">
+              <div class="card-head"><span class="sec-label">AUDIT</span></div>
+              <div class="faint">Every decision keeps its rule hits, program version, model policy, and confidence. Exportable.</div>
+              <button class="ghost-btn" style="margin-top:10px">Open audit log</button>
+            </div>
+
+          </aside>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <!-- ======================= RAIL ======================= -->
+  <aside class="rail">
+    <button class="rail-btn active" data-goto="daily" title="Daily"><svg class="icon" style="width:16px;height:16px"><use href="#i-sun"/></svg></button>
+    <button class="rail-btn" data-goto="mail" title="Mail"><svg class="icon" style="width:16px;height:16px"><use href="#i-mail"/></svg></button>
+    <button class="rail-btn" data-goto="agent" title="Agent"><svg class="icon" style="width:16px;height:16px"><use href="#i-spark"/></svg></button>
+    <button class="rail-btn" data-goto="rules" title="Rules"><svg class="icon" style="width:16px;height:16px"><use href="#i-sliders"/></svg></button>
+    <div class="rail-sep"></div>
+    <button class="rail-btn" title="Notifications"><svg class="icon" style="width:16px;height:16px"><use href="#i-bell"/></svg></button>
+    <button class="rail-btn" title="Sync now"><svg class="icon" style="width:16px;height:16px"><use href="#i-refresh"/></svg></button>
+    <div class="bottom">
+      <div class="rail-sep" style="margin-bottom:4px"></div>
+      <button class="rail-btn" title="Settings"><svg class="icon" style="width:16px;height:16px"><use href="#i-settings"/></svg></button>
+      <div class="rail-avatar">MH</div>
+    </div>
+  </aside>
+</div>
+
+<!-- ======================= TOAST ======================= -->
+<div class="toast" id="toast">
+  <div class="toast-stripe"></div>
+  <div class="toast-body">
+    <div class="toast-head"><span class="sec-label">URGENT &middot; WORK</span><span class="spacer"></span><button class="icon-btn tiny"><svg class="icon" style="width:11px;height:11px"><use href="#i-x"/></svg></button></div>
+    <div class="toast-subject">Deploy failed: api-gateway / prod</div>
+    <div class="toast-why">matched ops-alerts &middot; model 0.96 &middot; 3rd failure today</div>
+    <div class="toast-actions">
+      <button class="mini">Open</button>
+      <button class="mini">Archive</button>
+      <button class="mini">Snooze 1h</button>
+    </div>
+  </div>
+</div>
+
+<!-- ======================= COMPOSE ======================= -->
+<div class="overlay">
+  <div class="compose-modal">
+    <div class="compose-head">
+      <div>
+        <div class="eyebrow">COMPOSE</div>
+        <h2>New message</h2>
+      </div>
+      <span class="spacer"></span>
+      <button class="icon-btn" data-goto="daily"><svg class="icon"><use href="#i-x"/></svg></button>
+    </div>
+
+    <div class="compose-fields">
+      <div class="field">
+        <span class="field-label">FROM</span>
+        <button class="select"><span class="dot" style="background:var(--accent)"></span>milo@northstar.dev <span class="faint">&middot; Work</span><svg class="icon"><use href="#i-chevron"/></svg></button>
+      </div>
+      <div class="field">
+        <span class="field-label">TO</span>
+        <div class="input"><span class="recipient">Sarah Chen <span class="faint">&lt;sarah@northstar.dev&gt;</span><svg class="icon"><use href="#i-x"/></svg></span></div>
+      </div>
+      <div class="recipient-hint">replied 14 times &middot; last reply 2h ago &middot; VIP client</div>
+      <div class="field">
+        <span class="field-label">SUBJECT</span>
+        <div class="input">Re: Contract redlines &mdash; final before 3pm</div>
+      </div>
+    </div>
+
+    <div class="compose-body">
+      <p>Hi Sarah,</p>
+      <p>Section 4.2 is fine at 45 days &mdash; drop the audit clause. Section 7.1 stays eu-west only; we can revisit us-east next quarter.</p>
+      <p>You&rsquo;re clear to execute today.</p>
+      <p>Milo</p>
+    </div>
+
+    <div class="compose-attach">
+      <span class="att-chip"><svg class="icon"><use href="#i-paperclip"/></svg>Northstar_MSA_redlines_v4.pdf <span class="faint">284 KB</span></span>
+      <button class="link">+ Attach</button>
+    </div>
+
+    <div class="compose-foot">
+      <div class="send-note"><span class="dot green"></span>Send via SMTP2GO <span class="faint">&middot; queued if offline</span></div>
+      <span class="spacer"></span>
+      <button class="ghost-btn"><svg class="icon" style="width:12px;height:12px;display:inline-block;vertical-align:-2px;margin-right:4px"><use href="#i-spark"/></svg>Check spelling</button>
+      <button class="ghost-btn">Save draft</button>
+      <button class="primary"><svg class="icon" style="width:13px;height:13px"><use href="#i-send"/></svg>Send <span class="kbd">&#8984;&#9166;</span></button>
+    </div>
+  </div>
+</div>
+
+<script>
+  const params = new URLSearchParams(location.search);
+  const initial = params.get("view") || "daily";
+
+  function setView(view) {
+    document.body.dataset.view = view;
+    const activeView = view === "compose" ? "daily" : view;
+    document.querySelectorAll("[data-goto]").forEach(el => {
+      el.classList.toggle("active", el.dataset.goto === activeView && (el.classList.contains("tab") || el.classList.contains("nav-item") || el.classList.contains("rail-btn")));
+    });
+  }
+
+  document.querySelectorAll("[data-goto]").forEach(el => {
+    el.addEventListener("click", () => setView(el.dataset.goto));
+  });
+
+  setView(initial);
+  if (params.get("toast") === "1") document.getElementById("toast").classList.add("show");
+</script>
+</body>
+</html>
