@@ -172,6 +172,7 @@ mimail/           MiMail mail frontend (M1 shell) + planning handoff
   archive/        package `archive`: zstd put/restore, manifest, lock, cap pruning
   mailhost/       package `mailhost`: JSON mail.* host bridge + in-memory batch undo
   rules/          package `rules`: stored-program input/output, dry-run tests, execution, audit, undo
+  quickrule/      package `quickrule`: JSON condition/action vocabulary -> psychoscript
   PLAN.md         product/technical plan
   DECISIONS.md    decision log
   MIGRATION.md    target layout and phased move checklist
