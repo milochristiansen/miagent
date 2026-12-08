@@ -1148,3 +1148,15 @@ store_clear_agent_event_undo :: proc(store: ^Store, id: i64) -> string {
 	if rc := stmt_step(stmt); rc != SQLITE_DONE do return db_errmsg(store.db)
 	return ""
 }
+
+store_update_rule_test :: proc(store: ^Store, id, summary, last_error: string) -> string {
+	stmt, err := stmt_prepare(store.db, `UPDATE rules SET test_summary = ?, last_error = ?, updated_at = ? WHERE id = ?`)
+	if len(err) > 0 do return err
+	defer stmt_finalize(&stmt)
+	stmt_bind_text(stmt, 1, summary)
+	stmt_bind_text(stmt, 2, last_error)
+	stmt_bind_i64(stmt, 3, time_to_now())
+	stmt_bind_text(stmt, 4, id)
+	if rc := stmt_step(stmt); rc != SQLITE_DONE do return db_errmsg(store.db)
+	return ""
+}

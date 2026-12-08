@@ -153,3 +153,58 @@ return null;`,
 
 	testing.expect_value(t, undo_agent_event(&st, event.id), "event has nothing to undo")
 }
+
+@(test)
+test_rule_dry_run_does_not_mutate :: proc(t: ^testing.T) {
+	st, account, message, ok := fixture(t)
+	if !ok do return
+	defer store.store_close(&st)
+
+	rule := store.Rule_Row{
+		id = "deploy", name = "Deploy alerts", engine = "program", trigger = "ingest",
+		authority = "hard",
+		source = `const m = input;
+if (m.from.domain === "uptime.dev") {
+  await mail.label(m.id, ["ops"]);
+  await mail.archive(m.id);
+  return { priority: "high", reason: "Deploy alert" };
+}
+return null;`,
+		sort_order = 10, author = "user", enabled = true,
+	}
+	testing.expect_value(t, store.store_upsert_rule(&st, rule), "")
+
+	report, err := test_rule(&st, account, rule, 20)
+	defer test_report_destroy(&report)
+	if !testing.expectf(t, len(err) == 0, "test_rule: %s", err) do return
+	testing.expect_value(t, report.tested, 1)
+	testing.expect_value(t, report.matched, 1)
+	testing.expect_value(t, report.errors, 0)
+	testing.expect_value(t, report.calls, 2)
+	testing.expect_value(t, report.mutations, 3)
+	testing.expect(t, strings.contains(report.summary, "1 matched"))
+
+	// Dry run must leave the message and decision tables untouched.
+	row, _, _ := store.store_get_message(&st, message)
+	defer store.message_detail_destroy(&row)
+	testing.expect(t, !row.is_archived)
+	had, _ := store.store_message_has_label(&st, message, "ops")
+	testing.expect(t, !had)
+	p, s, r, found, _ := store.store_get_priority(&st, message)
+	delete(p)
+	delete(s)
+	delete(r)
+	testing.expect(t, !found)
+
+	// The persisted summary is visible on the rule row.
+	rules, rerr := store.store_list_all_rules(&st)
+	defer store.rule_rows_destroy(&rules)
+	testing.expect_value(t, rerr, "")
+	if !testing.expect_value(t, len(rules), 1) do return
+	testing.expect(t, strings.contains(rules[0].test_summary, "1 matched"))
+
+	// A dry run must not create audit rows.
+	events, _ := store.store_list_recent_agent_events(&st, 10)
+	defer store.agent_event_rows_destroy(&events)
+	testing.expect_value(t, len(events), 0)
+}

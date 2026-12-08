@@ -129,6 +129,7 @@ Mimail_App :: struct {
 	messages:    [dynamic]Ui_Message,
 	db:          store.Store,
 	store_ready: bool,
+	account_id:  i64,
 	rules:       []store.Rule_Row,
 	rule_selected: int,
 	events:      []store.Agent_Event_Row,
@@ -242,6 +243,7 @@ load_messages :: proc(app: ^Mimail_App) {
 		if len(aerr) > 0 {
 			delete(aerr)
 		} else {
+			app.account_id = account
 			rows, ierr := store.store_inbox(&app.db, account, 100)
 			defer store.message_rows_destroy(&rows)
 			if len(ierr) == 0 {
@@ -636,6 +638,20 @@ draw_rules :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 	ui.text_font(list, f.ui, 18, dx, 28, th.fg, rule.name)
 	ui.text_font(list, f.ui, SMALL_PX, dx, 58, th.fg_faint,
 		fmt.tprintf("%s · %s · %s", rule.engine, rule.authority, rule.trigger))
+	test_rect := ui.rect(dx + dw - 96, 24, 92, 26)
+	if ui.button(list, ui.zstr(fmt.tprintf("##rule-test-%d", app.rule_selected)), test_rect, "Test", f.ui, 11.5,
+		th.fg, th.bg_raised, th.bg_hover, th.bg_active, 5, th.border_soft) {
+		report, terr := rules.test_rule(&app.db, app.account_id, rule^, 20)
+		if len(terr) > 0 {
+			fmt.eprintln("mimail rule test:", terr)
+			delete(terr)
+		} else {
+			fmt.printf("mimail rule test: %s\n", report.summary)
+			if len(report.first_error) > 0 do fmt.eprintln("mimail rule test error:", report.first_error)
+		}
+		rules.test_report_destroy(&report)
+		load_rules(app)
+	}
 	if len(rule.test_summary) > 0 {
 		ui.text_font(list, f.ui, SMALL_PX, dx, 80, th.fg_dim, rule.test_summary)
 	}

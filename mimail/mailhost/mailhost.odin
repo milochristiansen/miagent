@@ -45,11 +45,13 @@ Host :: struct {
 	calls:      [dynamic]Host_Call,
 	last_error: string,
 	allocator:  runtime.Allocator,
+	dry_run:    bool,
 }
 
-host_init :: proc(st: ^store.Store, account_id: i64, run_id, rule_id: string) -> Host {
+host_init :: proc(st: ^store.Store, account_id: i64, run_id, rule_id: string, dry_run := false) -> Host {
 	allocator := context.allocator
 	return Host{
+		dry_run = dry_run,
 		st = st,
 		account_id = account_id,
 		run_id = strings.clone(run_id, allocator),
@@ -205,7 +207,9 @@ dispatch :: proc(h: ^Host, method, raw_args: string) -> (result: string, err: st
 			if len(label) == 0 do continue
 			had, herr := store.store_message_has_label(h.st, id, label)
 			if len(herr) > 0 do return "", herr
-			if aerr := store.store_apply_label(h.st, id, label); len(aerr) > 0 do return "", aerr
+			if !h.dry_run {
+				if aerr := store.store_apply_label(h.st, id, label); len(aerr) > 0 do return "", aerr
+			}
 			if !had do append(&h.actions, Undo_Action{kind = .Label, message_id = id, label = strings.clone(label)})
 		}
 		return ok_object(id)
@@ -217,7 +221,9 @@ dispatch :: proc(h: ^Host, method, raw_args: string) -> (result: string, err: st
 		if !found do return "", "archive: not found"
 		defer store.message_detail_destroy(&row)
 		if !row.is_archived {
-			if aerr := store.store_set_archived(h.st, id, true); len(aerr) > 0 do return "", aerr
+			if !h.dry_run {
+				if aerr := store.store_set_archived(h.st, id, true); len(aerr) > 0 do return "", aerr
+			}
 			append(&h.actions, Undo_Action{kind = .Archive, message_id = id})
 		}
 		return ok_object(id)
@@ -229,7 +235,9 @@ dispatch :: proc(h: ^Host, method, raw_args: string) -> (result: string, err: st
 		if !found do return "", "markRead: not found"
 		defer store.message_detail_destroy(&row)
 		if !row.is_read {
-			if aerr := store.store_set_read(h.st, id, true); len(aerr) > 0 do return "", aerr
+			if !h.dry_run {
+				if aerr := store.store_set_read(h.st, id, true); len(aerr) > 0 do return "", aerr
+			}
 			append(&h.actions, Undo_Action{kind = .Read, message_id = id, previous_bool = false, had_previous = true})
 		}
 		return ok_object(id)
@@ -241,7 +249,9 @@ dispatch :: proc(h: ^Host, method, raw_args: string) -> (result: string, err: st
 		if !found do return "", "moveToTrash: not found"
 		defer store.message_detail_destroy(&row)
 		if !row.is_trashed {
-			if aerr := store.store_set_trashed(h.st, id, true); len(aerr) > 0 do return "", aerr
+			if !h.dry_run {
+				if aerr := store.store_set_trashed(h.st, id, true); len(aerr) > 0 do return "", aerr
+			}
 			append(&h.actions, Undo_Action{kind = .Trash, message_id = id})
 		}
 		return ok_object(id)
@@ -256,7 +266,9 @@ dispatch :: proc(h: ^Host, method, raw_args: string) -> (result: string, err: st
 			delete(previous_reason)
 		}
 		if len(perr) > 0 do return "", perr
-		if aerr := store.store_set_priority(h.st, id, priority, "script", "rule"); len(aerr) > 0 do return "", aerr
+		if !h.dry_run {
+			if aerr := store.store_set_priority(h.st, id, priority, "script", "rule"); len(aerr) > 0 do return "", aerr
+		}
 		append(&h.actions, Undo_Action{
 			kind = .Priority, message_id = id,
 			priority = strings.clone(previous), source = strings.clone(previous_source),
@@ -266,7 +278,9 @@ dispatch :: proc(h: ^Host, method, raw_args: string) -> (result: string, err: st
 	case "mail.createLabel":
 		label := jstr(arg(args, 0))
 		if len(label) == 0 do return "", "createLabel: empty name"
-		if aerr := store.store_create_label(h.st, label); len(aerr) > 0 do return "", aerr
+		if !h.dry_run {
+			if aerr := store.store_create_label(h.st, label); len(aerr) > 0 do return "", aerr
+		}
 		obj := make(json.Object)
 		obj_set(&obj, "ok", json.Boolean(true))
 		obj_set(&obj, "name", json.String(strings.clone(label)))
@@ -278,8 +292,12 @@ dispatch :: proc(h: ^Host, method, raw_args: string) -> (result: string, err: st
 		subject := jstr(jget(input, "subject"))
 		body := jstr(jget(input, "body_text"))
 		if len(body) == 0 do body = jstr(jget(input, "body"))
-		id, derr := store.store_create_draft(h.st, h.account_id, thread_id, subject, body, "agent")
-		if len(derr) > 0 do return "", derr
+		id: i64
+		if !h.dry_run {
+			derr: string
+			id, derr = store.store_create_draft(h.st, h.account_id, thread_id, subject, body, "agent")
+			if len(derr) > 0 do return "", derr
+		}
 		obj := make(json.Object)
 		obj_set(&obj, "ok", json.Boolean(true))
 		obj_set(&obj, "id", json.Integer(id))
@@ -296,8 +314,12 @@ dispatch :: proc(h: ^Host, method, raw_args: string) -> (result: string, err: st
 		defer delete(subject)
 		body := jstr(jget(opts, "body_text"))
 		if len(body) == 0 do body = jstr(jget(opts, "body"))
-		id, derr := store.store_create_draft(h.st, h.account_id, thread_id, subject, body, "agent")
-		if len(derr) > 0 do return "", derr
+		id: i64
+		if !h.dry_run {
+			derr: string
+			id, derr = store.store_create_draft(h.st, h.account_id, thread_id, subject, body, "agent")
+			if len(derr) > 0 do return "", derr
+		}
 		obj := make(json.Object)
 		obj_set(&obj, "ok", json.Boolean(true))
 		obj_set(&obj, "id", json.Integer(id))

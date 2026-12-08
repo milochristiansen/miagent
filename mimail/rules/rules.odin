@@ -57,6 +57,7 @@ Rule_Run :: struct {
 	input_json:     string,
 	output_json:    string,
 	host_calls_json: string,
+	dry_run:        bool,
 	host:           mailhost.Host,
 }
 
@@ -97,6 +98,64 @@ run_ingest_rules :: proc(st: ^store.Store, account_id, message_id: i64) -> (runs
 	return out[:], ""
 }
 
+Test_Report :: struct {
+	rule_id:     string,
+	summary:     string,
+	first_error: string,
+	tested:      int,
+	matched:     int,
+	errors:      int,
+	calls:       int,
+	mutations:   int,
+	elapsed_ms:  f64,
+}
+
+test_report_destroy :: proc(r: ^Test_Report) {
+	delete(r.rule_id)
+	delete(r.summary)
+	delete(r.first_error)
+	r^ = {}
+}
+
+// test_rule dry-runs a rule against recent inbox mail. Host reads still see
+// real state, but mutations only produce undo actions and never touch the DB.
+// The summary and first error are persisted on the rule row.
+test_rule :: proc(st: ^store.Store, account_id: i64, rule: store.Rule_Row, limit := 20) -> (report: Test_Report, err: string) {
+	report.rule_id = strings.clone(rule.id)
+	rows, rerr := store.store_inbox(st, account_id, limit)
+	if len(rerr) > 0 {
+		report.first_error = rerr
+		return report, ""
+	}
+	defer store.message_rows_destroy(&rows)
+
+	start := time.tick_now()
+	for row in rows {
+		run, run_err := run_rule(st, rule, account_id, row.id, true)
+		report.tested += 1
+		if len(run_err) > 0 {
+			report.errors += 1
+			if len(report.first_error) == 0 do report.first_error = strings.clone(run_err)
+		} else {
+			if run.matched do report.matched += 1
+			report.calls += len(run.host.calls)
+			report.mutations += len(run.host.actions)
+			if len(run.error) > 0 {
+				report.errors += 1
+				if len(report.first_error) == 0 do report.first_error = strings.clone(run.error)
+			}
+		}
+		rule_run_destroy(&run)
+	}
+	report.elapsed_ms = time.duration_milliseconds(time.tick_since(start))
+	report.summary = fmt.aprintf("%d msgs · %d matched · %d errors · %d calls · %d mutations · %.1f ms",
+		report.tested, report.matched, report.errors, report.calls, report.mutations, report.elapsed_ms)
+	if uerr := store.store_update_rule_test(st, rule.id, report.summary, report.first_error); len(uerr) > 0 {
+		return report, uerr
+	}
+	return report, ""
+}
+
 // undo_agent_event reverses one persisted rule/agent run and clears its token so
 // the same event cannot be undone twice.
 undo_agent_event :: proc(st: ^store.Store, event_id: i64) -> string {
@@ -110,7 +169,7 @@ undo_agent_event :: proc(st: ^store.Store, event_id: i64) -> string {
 	return ""
 }
 
-run_rule :: proc(st: ^store.Store, rule: store.Rule_Row, account_id, message_id: i64) -> (run: Rule_Run, err: string) {
+run_rule :: proc(st: ^store.Store, rule: store.Rule_Row, account_id, message_id: i64, dry_run := false) -> (run: Rule_Run, err: string) {
 	message, found, merr := store.store_get_message(st, message_id)
 	if len(merr) > 0 do return {}, merr
 	if !found do return {}, "message not found"
@@ -157,7 +216,8 @@ run_rule :: proc(st: ^store.Store, rule: store.Rule_Row, account_id, message_id:
 	run_id := fmt.tprintf("rule-%s-%d", rule.id, time.to_unix_nanoseconds(time.now()))
 	run.rule_id = strings.clone(rule.id)
 	run.input_json = strings.clone(string(input_bytes))
-	run.host = mailhost.host_init(st, account_id, run_id, rule.id)
+	run.dry_run = dry_run
+	run.host = mailhost.host_init(st, account_id, run_id, rule.id, dry_run)
 
 	vm := code_runtime.run(rule.source, run.input_json, mailhost.callback, &run.host, .Stored_Rule)
 	defer code_runtime.run_result_destroy(&vm)
@@ -174,22 +234,24 @@ run_rule :: proc(st: ^store.Store, rule: store.Rule_Row, account_id, message_id:
 	if run.matched && len(run.error) == 0 {
 		if len(run.priority) > 0 {
 			previous, previous_source, previous_reason, had_previous, _ := store.store_get_priority(st, message_id)
-			if perr := store.store_set_priority(st, message_id, run.priority, "script", run.reason); len(perr) > 0 {
-				run.error = perr
-			} else {
-				append(&run.host.actions, mailhost.Undo_Action{
-					kind = .Priority,
-					message_id = message_id,
-					priority = previous,
-					source = previous_source,
-					reason = previous_reason,
-					had_previous = had_previous,
-				})
+			if !dry_run {
+				if perr := store.store_set_priority(st, message_id, run.priority, "script", run.reason); len(perr) > 0 {
+					run.error = perr
+				}
 			}
+			append(&run.host.actions, mailhost.Undo_Action{
+				kind = .Priority,
+				message_id = message_id,
+				priority = previous,
+				source = previous_source,
+				reason = previous_reason,
+				had_previous = had_previous,
+			})
 		}
 	}
 
 	run.host_calls_json = mailhost.host_calls_json(&run.host)
+	if dry_run do return run, ""
 	undo_token := mailhost.host_undo_json(&run.host)
 	defer delete(undo_token, run.host.allocator)
 	_, _ = store.store_record_agent_event(st, store.Agent_Event_Input{
