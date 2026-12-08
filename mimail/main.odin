@@ -15,6 +15,7 @@ import markdown "../shared/markdown"
 import ui "../shared/ui"
 import ingest "./ingest"
 import rules "./rules"
+import quickrule "./quickrule"
 import store "./store"
 
 WIN_W :: i32(1440)
@@ -119,6 +120,176 @@ CI: green. Approvals: 2.
 	},
 }
 
+Quick_Editor :: struct {
+	open:          bool,
+	name:          [96]u8,
+	value:         [192]u8,
+	labels:        [128]u8,
+	field_index:   int,
+	op_index:      int,
+	priority_index: int,
+	archive:       bool,
+	notify:        bool,
+	test_summary:  string,
+	error:         string,
+}
+
+QUICK_FIELDS := [?]string{
+	"from.domain", "from.address", "from.name", "subject", "body_text",
+	"to.any", "cc.any", "has_attachments", "list_id", "account.address", "account.domain",
+}
+QUICK_OPS := [?]string{
+	"is", "is_not", "contains", "starts_with", "ends_with", "in", "not_in", "is_null", "exists",
+}
+QUICK_PRIORITIES := [?]string{"urgent", "high", "normal", "low", "noise"}
+
+quick_buf_set :: proc(buf: []u8, value: string) {
+	for i in 0 ..< len(buf) do buf[i] = 0
+	copy(buf, value[:min(len(value), len(buf) - 1)])
+}
+
+quick_buf_string :: proc(buf: []u8) -> string {
+	for i in 0 ..< len(buf) do if buf[i] == 0 do return string(buf[:i])
+	return string(buf)
+}
+
+quick_editor_reset :: proc(q: ^Quick_Editor) {
+	delete(q.test_summary)
+	delete(q.error)
+	q.test_summary = ""
+	q.error = ""
+	q.open = true
+	q.name = {}
+	q.value = {}
+	q.labels = {}
+	q.field_index = 0
+	q.op_index = 0
+	q.priority_index = 1
+	q.archive = true
+	q.notify = true
+	quick_buf_set(q.name[:], "Deploy alerts")
+	quick_buf_set(q.value[:], "uptime.dev")
+	quick_buf_set(q.labels[:], "ops")
+}
+
+quick_editor_destroy :: proc(q: ^Quick_Editor) {
+	delete(q.test_summary)
+	delete(q.error)
+	q^ = {}
+}
+
+quick_build_definition :: proc(q: ^Quick_Editor) -> (definition: string, err: string) {
+	name := quick_buf_string(q.name[:])
+	if len(strings.trim_space(name)) == 0 do return "", "name is required"
+	field := QUICK_FIELDS[q.field_index]
+	op := QUICK_OPS[q.op_index]
+	cond := make(json.Object)
+	obj_set_json(&cond, "field", json.String(strings.clone(field)))
+	obj_set_json(&cond, "op", json.String(strings.clone(op)))
+	if op != "is_null" && op != "exists" {
+		value := quick_buf_string(q.value[:])
+		if len(strings.trim_space(value)) == 0 do return "", "value is required for this operator"
+		obj_set_json(&cond, "value", json.String(strings.clone(value)))
+	}
+	all := make(json.Array, 0, 1)
+	append(&all, cond)
+	when_obj := make(json.Object)
+	obj_set_json(&when_obj, "all", all)
+
+	then_obj := make(json.Object)
+	obj_set_json(&then_obj, "priority", json.String(strings.clone(QUICK_PRIORITIES[q.priority_index])))
+	labels := make(json.Array, 0, 4)
+	label_text := quick_buf_string(q.labels[:])
+	label_parts := strings.split(label_text, ",")
+	defer delete(label_parts)
+	for part in label_parts {
+		t := strings.trim_space(part)
+		if len(t) > 0 do append(&labels, json.String(strings.clone(t)))
+	}
+	obj_set_json(&then_obj, "labels", labels)
+	obj_set_json(&then_obj, "archive", json.Boolean(q.archive))
+	obj_set_json(&then_obj, "notify", json.Boolean(q.notify))
+	obj_set_json(&then_obj, "category", json.String(strings.clone("quick")))
+
+	root := make(json.Object)
+	obj_set_json(&root, "when", when_obj)
+	obj_set_json(&root, "then", then_obj)
+	data, jerr := json.marshal(root)
+	json.destroy_value(root)
+	if jerr != nil do return "", "could not encode rule definition"
+	defer delete(data)
+	return strings.clone(string(data)), ""
+}
+
+obj_set_json :: proc(o: ^json.Object, key: string, value: json.Value) {
+	o[strings.clone(key)] = value
+}
+
+quick_editor_test :: proc(app: ^Mimail_App) {
+	q := &app.quick
+	definition, err := quick_build_definition(q)
+	if len(err) > 0 {
+		delete(q.error)
+		q.error = err
+		return
+	}
+	defer delete(definition)
+	name := strings.clone(quick_buf_string(q.name[:]))
+	defer delete(name)
+	source, cerr := quickrule.compile(definition, name)
+	if len(cerr) > 0 {
+		delete(q.error)
+		q.error = cerr
+		return
+	}
+	defer delete(source)
+	rule := store.Rule_Row{
+		id = "quick-preview", name = name, engine = "quick", trigger = "ingest",
+		authority = q.notify ? "hard" : "floor", source = source,
+	}
+	report, rerr := rules.test_rule(&app.db, app.account_id, rule, 20)
+	if len(rerr) > 0 {
+		delete(q.error)
+		q.error = rerr
+		return
+	}
+	delete(q.test_summary)
+	q.test_summary = strings.clone(report.summary)
+	if len(report.first_error) > 0 {
+		delete(q.error)
+		q.error = strings.clone(report.first_error)
+	}
+	rules.test_report_destroy(&report)
+}
+
+quick_editor_save :: proc(app: ^Mimail_App) {
+	q := &app.quick
+	definition, err := quick_build_definition(q)
+	if len(err) > 0 {
+		delete(q.error)
+		q.error = err
+		return
+	}
+	defer delete(definition)
+	name := quick_buf_string(q.name[:])
+	id, source, serr := quickrule.save(&app.db, quickrule.Quick_Rule_Input{
+		name = name,
+		definition = definition,
+		enabled = true,
+		order = 100 + len(app.rules),
+		authority = q.notify ? "hard" : "floor",
+	})
+	delete(id)
+	delete(source)
+	if len(serr) > 0 {
+		delete(q.error)
+		q.error = serr
+		return
+	}
+	load_rules(app)
+	q.open = false
+}
+
 Mimail_App :: struct {
 	th:          ui.Theme,
 	f:           ui.Fonts,
@@ -136,6 +307,7 @@ Mimail_App :: struct {
 	rule_selected: int,
 	events:      []store.Agent_Event_Row,
 	why_open:    bool,
+	quick:       Quick_Editor,
 }
 
 ui_message_clone :: proc(m: Ui_Message) -> Ui_Message {
@@ -596,6 +768,107 @@ draw_activity :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 	}
 }
 
+quick_input :: proc(id: string, buf: []u8, x, y, w: f32) {
+	ui.mi_set_cursor_screen(x, y)
+	ui.igSetNextItemWidth(w)
+	ui.igInputText(ui.zstr(id), &buf[0], uint(len(buf)), ui.ImGuiInputTextFlags(0), nil, nil)
+}
+
+quick_cycle :: proc(
+	list: ^ui.ImDrawList,
+	id: string,
+	x, y, w: f32,
+	values: []string,
+	index: ^int,
+	font: ^ui.ImFont,
+	th: ui.Theme,
+) {
+	r := ui.rect(x, y, w, 26)
+	if ui.button(list, ui.zstr(id), r, values[index^], font, 11.5,
+		th.fg, th.bg_raised, th.bg_hover, th.bg_active, 5, th.border_soft) {
+		index^ = (index^ + 1) % len(values)
+	}
+}
+
+quick_toggle :: proc(
+	list: ^ui.ImDrawList,
+	id: string,
+	x, y: f32,
+	value: ^bool,
+	label: string,
+	font: ^ui.ImFont,
+	th: ui.Theme,
+) {
+	r := ui.rect(x, y, 100, 26)
+	col := value^ ? th.green : th.fg_faint
+	if ui.button(list, ui.zstr(id), r, fmt.tprintf("%s: %s", label, value^ ? "on" : "off"), font, 10.5,
+		col, th.bg_raised, th.bg_hover, th.bg_active, 5, th.border_soft) {
+		value^ = !value^
+	}
+}
+
+draw_quick_editor :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
+	q := &app.quick
+	if !q.open do return
+	th := app.th
+	f := app.f
+	x0 := RAIL_W
+	w := app.width - x0
+	card := ui.rect(x0 + (w - 560) * 0.5, 64, 560, 474)
+	ui.panel(list, card, th.bg_panel, 10, th.border, 1)
+	ui.text_font(list, f.ui, 18, card.x + 20, card.y + 16, th.fg, "New quick rule")
+	ui.text_font(list, f.ui, 11, card.x + 20, card.y + 40, th.fg_faint,
+		"Compiles to a stored psychoscript rule on save.")
+
+	row_x := card.x + 140
+	row_w := card.w - 160
+	y := card.y + 66
+	ui.text_font(list, f.ui, 12, card.x + 20, y + 5, th.fg_dim, "Name")
+	quick_input("##qr-name", q.name[:], row_x, y, row_w)
+	y += 38
+	ui.text_font(list, f.ui, 12, card.x + 20, y + 5, th.fg_dim, "Field")
+	quick_cycle(list, "##qr-field", row_x, y, row_w, QUICK_FIELDS[:], &q.field_index, f.ui, th)
+	y += 38
+	ui.text_font(list, f.ui, 12, card.x + 20, y + 5, th.fg_dim, "Operator")
+	quick_cycle(list, "##qr-op", row_x, y, 180, QUICK_OPS[:], &q.op_index, f.ui, th)
+	y += 38
+	ui.text_font(list, f.ui, 12, card.x + 20, y + 5, th.fg_dim, "Value")
+	quick_input("##qr-value", q.value[:], row_x, y, row_w)
+	y += 38
+	ui.text_font(list, f.ui, 12, card.x + 20, y + 5, th.fg_dim, "Priority")
+	quick_cycle(list, "##qr-priority", row_x, y, 180, QUICK_PRIORITIES[:], &q.priority_index, f.ui, th)
+	y += 38
+	ui.text_font(list, f.ui, 12, card.x + 20, y + 5, th.fg_dim, "Labels")
+	quick_input("##qr-labels", q.labels[:], row_x, y, row_w)
+	y += 42
+	quick_toggle(list, "##qr-archive", card.x + 20, y, &q.archive, "Archive", f.ui, th)
+	quick_toggle(list, "##qr-notify", card.x + 130, y, &q.notify, "Notify", f.ui, th)
+	y += 44
+
+	if len(q.test_summary) > 0 {
+		ui.text_font(list, f.ui, 11, card.x + 20, y, th.fg_dim, q.test_summary)
+		y += 20
+	}
+	if len(q.error) > 0 {
+		ui.text_font(list, f.ui, 11, card.x + 20, y, th.red, q.error)
+		y += 20
+	}
+
+	btn_y := card.y + card.h - 44
+	if ui.button(list, ui.zstr("##qr-test"), ui.rect(card.x + 20, btn_y, 90, 30), "Test", f.ui, 12,
+		th.fg, th.bg_hover, th.bg_active, th.bg_active, 6, th.border_soft) {
+		quick_editor_test(app)
+	}
+	if ui.button(list, ui.zstr("##qr-save"), ui.rect(card.x + 120, btn_y, 150, 30), "Save & Enable", f.ui, 12,
+		th.bg, th.accent, th.accent_hi, th.accent_hi, 6) {
+		quick_editor_save(app)
+	}
+	if ui.button(list, ui.zstr("##qr-cancel"), ui.rect(card.x + 280, btn_y, 90, 30), "Cancel", f.ui, 12,
+		th.fg_dim, th.bg_panel, th.bg_hover, th.bg_active, 6, th.border_soft) {
+		q.open = false
+	}
+}
+
 draw_rules :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 	th := app.th
 	f := app.f
@@ -607,9 +880,14 @@ draw_rules :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 	ui.text_font(list, f.ui, 24, x + 28, 20, th.fg, "Rules")
 	ui.text_font(list, f.ui, SMALL_PX, x + 28, 54, th.fg_faint,
 		"Stored psychoscript programs. Every run is audited and reversible.")
+	if ui.button(list, ui.zstr("##new-quick-rule"), ui.rect(x + w - 160, 20, 140, 28), "New quick rule", f.ui, 11.5,
+		th.fg, th.bg_raised, th.bg_hover, th.bg_active, 6, th.border_soft) {
+		quick_editor_reset(&app.quick)
+	}
 
 	if len(app.rules) == 0 {
 		ui.text_font(list, f.ui, 14, x + 28, 110, th.fg_dim, "No rules yet.")
+		draw_quick_editor(app, list)
 		return
 	}
 
@@ -691,6 +969,7 @@ draw_rules :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 		ui.text_font(list, f.mono, 11, dx, cy, th.fg_dim, line)
 		cy += 15
 	}
+	draw_quick_editor(app, list)
 }
 
 draw_placeholder :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
@@ -905,10 +1184,15 @@ main :: proc() {
 	load_rules(&app)
 	load_events(&app)
 	if len(os.get_env("MIMAIL_WHY", context.temp_allocator)) > 0 do app.why_open = true
+	if len(os.get_env("MIMAIL_QUICK", context.temp_allocator)) > 0 {
+		app.view = .Rules
+		quick_editor_reset(&app.quick)
+	}
 	defer {
 		app_messages_destroy(&app)
 		if len(app.rules) > 0 do store.rule_rows_destroy(&app.rules)
 		if len(app.events) > 0 do store.agent_event_rows_destroy(&app.events)
+		quick_editor_destroy(&app.quick)
 		if app.store_ready do store.store_close(&app.db)
 	}
 

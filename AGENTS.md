@@ -26,6 +26,11 @@ Open MiMail with the priority "Why?" card expanded (dev aid):
 MIMAIL_DATA_DIR=/tmp/mimail-data MIMAIL_WHY=1 ./build/mimail
 ```
 
+Open the quick-rule editor at launch:
+```sh
+MIMAIL_DATA_DIR=/tmp/mimail-data MIMAIL_QUICK=1 ./build/mimail
+```
+
 Open MiMail on a specific view (`daily`, `mail`, `agent`, `rules`, `activity`):
 
 ```sh
