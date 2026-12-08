@@ -20,6 +20,12 @@ Render the MiMail skeleton to a PPM and exit:
 ```sh
 MIMAIL_DATA_DIR=/tmp/mimail-data MIMAIL_MAILDIR=/path/to/Maildir \
   MIMAIL_SCREENSHOT=/tmp/mimail.ppm ./build/mimail
+
+Open MiMail on a specific view (`daily`, `mail`, `agent`, `rules`, `activity`):
+
+```sh
+MIMAIL_DATA_DIR=/tmp/mimail-data MIMAIL_VIEW=rules ./build/mimail
+```
 magick /tmp/mimail.ppm /tmp/mimail.png
 ```
 

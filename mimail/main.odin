@@ -52,8 +52,9 @@ Ui_Message :: struct {
 	subject: string,
 	snippet: string,
 	body:    string,
-	time:    string,
-	unread:  bool,
+	time:     string,
+	unread:   bool,
+	priority: string,
 }
 
 DEMO_MESSAGES := [?]Ui_Message{
@@ -125,8 +126,10 @@ Mimail_App :: struct {
 	view:        View,
 	selected:    int,
 	messages:    [dynamic]Ui_Message,
-	store:       store.Store,
+	db:          store.Store,
 	store_ready: bool,
+	rules:       []store.Rule_Row,
+	rule_selected: int,
 }
 
 ui_message_clone :: proc(m: Ui_Message) -> Ui_Message {
@@ -138,6 +141,7 @@ ui_message_clone :: proc(m: Ui_Message) -> Ui_Message {
 		body = strings.clone(m.body),
 		time = strings.clone(m.time),
 		unread = m.unread,
+		priority = strings.clone(m.priority),
 	}
 }
 
@@ -148,6 +152,7 @@ ui_message_destroy :: proc(m: ^Ui_Message) {
 	delete(m.snippet)
 	delete(m.body)
 	delete(m.time)
+	delete(m.priority)
 	m^ = {}
 }
 
@@ -230,11 +235,11 @@ seed_demo_store :: proc(st: ^store.Store) -> string {
 load_messages :: proc(app: ^Mimail_App) {
 	app.messages = make([dynamic]Ui_Message, 0, 8)
 	if app.store_ready {
-		account, aerr := store.store_first_account(&app.store)
+		account, aerr := store.store_first_account(&app.db)
 		if len(aerr) > 0 {
 			delete(aerr)
 		} else {
-			rows, ierr := store.store_inbox(&app.store, account, 100)
+			rows, ierr := store.store_inbox(&app.db, account, 100)
 			defer store.message_rows_destroy(&rows)
 			if len(ierr) == 0 {
 				for row in rows {
@@ -249,6 +254,7 @@ load_messages :: proc(app: ^Mimail_App) {
 						body = strings.clone(row.body_text),
 						time = format_mail_time(row.received_at),
 						unread = !row.is_read,
+						priority = row.priority,
 					})
 				}
 			} else {
@@ -282,6 +288,37 @@ capture :: proc(w, h: i32, path: string) {
 		}
 		os.write(f, row)
 	}
+}
+
+load_rules :: proc(app: ^Mimail_App) {
+	if len(app.rules) > 0 {
+		store.rule_rows_destroy(&app.rules)
+	}
+	if !app.store_ready do return
+	rules, err := store.store_list_all_rules(&app.db)
+	if len(err) > 0 {
+		fmt.eprintln("mimail rules:", err)
+		delete(err)
+		return
+	}
+	app.rules = rules
+	if app.rule_selected >= len(app.rules) do app.rule_selected = max(len(app.rules) - 1, 0)
+}
+
+source_excerpt :: proc(source: string) -> string {
+	if idx := strings.index_byte(source, '\n'); idx >= 0 do return source[:idx]
+	return source
+}
+
+priority_color :: proc(th: ui.Theme, priority: string) -> ui.Color {
+	switch priority {
+	case "urgent": return th.red
+	case "high": return th.yellow
+	case "normal": return th.accent
+	case "low": return th.green
+	case "noise": return th.fg_faint
+	}
+	return th.fg_faint
 }
 
 draw_rail :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
@@ -391,6 +428,9 @@ draw_message_list :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 		ui.text_font(list, f.ui, 13, row.x + 30, row.y + 12, sender_col, msg.sender)
 		tw, _ := ui.measure(f.ui, TINY_PX, msg.time)
 		ui.text_font(list, f.ui, TINY_PX, row.x + LIST_W - tw - 18, row.y + 14, th.fg_faint, msg.time)
+		if len(msg.priority) > 0 {
+			ui.dot(list, row.x + LIST_W - tw - 28, row.y + 19, 3.2, priority_color(th, msg.priority))
+		}
 		ui.text_font(list, f.ui, 12.5, row.x + 18, row.y + 34, msg.unread ? th.fg : th.fg_dim, msg.subject)
 		ui.text_elided(list, f.ui, 11.5, row.x + 18, row.y + 53, LIST_W - 36, th.fg_faint, msg.snippet)
 		ui.rule(list, row.x + 18, row.x + LIST_W - 18, row.y + 85, th.border_soft)
@@ -432,6 +472,12 @@ draw_reader :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 	ui.rule(list, x + 24, x + w - 24, 54, th.border_soft)
 
 	ui.text_font(list, f.ui, 23, x + 32, 72, th.fg, msg.subject)
+	if len(msg.priority) > 0 {
+		col := priority_color(th, msg.priority)
+		label_w, _ := ui.measure(f.ui, 11, msg.priority)
+		ui.pill(list, x + w - label_w - 42, 74, 20, msg.priority, f.ui, 11,
+			col, ui.alpha(col, 0.14), ui.alpha(col, 0.35))
+	}
 
 	// Sender row.
 	avatar := ui.rect(x + 32, 112, 34, 34)
@@ -453,6 +499,89 @@ draw_reader :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 	ui.panel(list, hint, ui.alpha(th.bg_raised, 0.8), 6, th.border_soft, 1)
 	ui.text_font(list, f.ui, 11.5, hint.x + 12, hint.y + 11, th.fg_faint,
 		"Agent actions and saved rules render here in M4-M6.")
+}
+
+draw_rules :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
+	th := app.th
+	f := app.f
+	x := RAIL_W
+	w := app.width - x
+	h := app.height
+	ui.panel(list, ui.rect(x, 0, w, h), th.bg, 0)
+
+	ui.text_font(list, f.ui, 24, x + 28, 20, th.fg, "Rules")
+	ui.text_font(list, f.ui, SMALL_PX, x + 28, 54, th.fg_faint,
+		"Stored psychoscript programs. Every run is audited and reversible.")
+
+	if len(app.rules) == 0 {
+		ui.text_font(list, f.ui, 14, x + 28, 110, th.fg_dim, "No rules yet.")
+		return
+	}
+
+	list_w := min(f32(520), w * 0.48)
+	row_x := x + 20
+	row_w := list_w - 40
+	y := f32(94)
+	for rule, i in app.rules {
+		row := ui.rect(row_x, y, row_w, 78)
+		hit_w := row_w - 96
+		if ui.hit(ui.zstr(fmt.tprintf("##rule-%d", i)), ui.rect(row.x, row.y, hit_w, row.h)) {
+			app.rule_selected = i
+		}
+		if app.rule_selected == i {
+			ui.panel(list, row, th.bg_raised, 7, th.border_soft, 1)
+		} else if ui.mi_hit_hovered() {
+			ui.panel(list, row, th.bg_hover, 7)
+		}
+
+		name_col := rule.enabled ? th.fg : th.fg_faint
+		ui.text_font(list, f.ui, 14, row.x + 14, row.y + 12, name_col, rule.name)
+		auth_col := rule.authority == "hard" ? th.yellow : (rule.authority == "hint" ? th.accent : th.cyan)
+		aw, _ := ui.measure(f.ui, 10, rule.authority)
+		ui.pill(list, row.x + row.w - aw - 78, row.y + 12, 18, rule.authority, f.ui, 10,
+			auth_col, ui.alpha(auth_col, 0.12), ui.alpha(auth_col, 0.28))
+		ui.text_font(list, f.ui, TINY_PX, row.x + row.w - 54, row.y + 17,
+			rule.enabled ? th.green : th.fg_faint, rule.enabled ? "on" : "off")
+		ui.text_elided(list, f.mono, 10.5, row.x + 14, row.y + 38, row.w - 100, th.fg_dim, source_excerpt(rule.source))
+		ui.text_font(list, f.ui, TINY_PX, row.x + 14, row.y + 58, th.fg_faint,
+			fmt.tprintf("%s · v%d · %s", rule.author, rule.version, rule.trigger))
+
+		toggle := ui.rect(row.x + row.w - 82, row.y + 36, 68, 24)
+		if ui.button(list, ui.zstr(fmt.tprintf("##rule-toggle-%d", i)), toggle,
+			rule.enabled ? "Disable" : "Enable", f.ui, 10.5,
+			th.fg, th.bg_hover, th.bg_active, th.bg_active, 5, th.border_soft) {
+			if err := store.store_set_rule_enabled(&app.db, rule.id, !rule.enabled); len(err) > 0 {
+				fmt.eprintln("mimail rule:", err)
+				delete(err)
+			} else {
+				load_rules(app)
+			}
+		}
+		y += 86
+	}
+
+	// Detail pane.
+	dx := x + list_w + 16
+	dw := app.width - dx - 24
+	ui.vrule(list, x + list_w + 4, 24, h - 24, th.border_soft)
+	if app.rule_selected < 0 || app.rule_selected >= len(app.rules) do return
+	rule := &app.rules[app.rule_selected]
+	ui.text_font(list, f.ui, 18, dx, 28, th.fg, rule.name)
+	ui.text_font(list, f.ui, SMALL_PX, dx, 58, th.fg_faint,
+		fmt.tprintf("%s · %s · %s", rule.engine, rule.authority, rule.trigger))
+	if len(rule.test_summary) > 0 {
+		ui.text_font(list, f.ui, SMALL_PX, dx, 80, th.fg_dim, rule.test_summary)
+	}
+	ui.rule(list, dx, dx + dw, 104, th.border_soft)
+
+	lines := strings.split(rule.source, "\n")
+	defer delete(lines)
+	cy := f32(116)
+	for line, i in lines {
+		if i >= 18 do break
+		ui.text_font(list, f.mono, 11, dx, cy, th.fg_dim, line)
+		cy += 15
+	}
 }
 
 draw_placeholder :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
@@ -483,10 +612,13 @@ mimail_frame :: proc(app: ^Mimail_App) {
 	list := ui.igGetWindowDrawList()
 	ui.panel(list, ui.rect(0, 0, app.width, app.height), app.th.bg, 0)
 	draw_rail(app, list)
-	draw_message_list(app, list)
-	if app.view == .Mail {
+	switch app.view {
+	case .Mail:
+		draw_message_list(app, list)
 		draw_reader(app, list)
-	} else {
+	case .Rules:
+		draw_rules(app, list)
+	case .Daily, .Agent, .Activity:
 		draw_placeholder(app, list)
 	}
 }
@@ -565,6 +697,12 @@ main :: proc() {
 		view = .Mail,
 		selected = 0,
 	}
+	switch strings.to_lower(os.get_env("MIMAIL_VIEW", context.temp_allocator)) {
+	case "daily": app.view = .Daily
+	case "agent": app.view = .Agent
+	case "rules": app.view = .Rules
+	case "activity": app.view = .Activity
+	}
 
 	// Mail state is separate from MiAgent's sessions. MIMAIL_DATA_DIR is a
 	// development override; the default follows the plan.
@@ -586,7 +724,7 @@ main :: proc() {
 			fmt.eprintln("mimail store:", sterr)
 			delete(sterr)
 		} else {
-			app.store = st
+			app.db = st
 			app.store_ready = true
 			maildir_root := os.get_env("MIMAIL_MAILDIR", context.temp_allocator)
 			if len(maildir_root) > 0 {
@@ -594,13 +732,13 @@ main :: proc() {
 				if len(address) == 0 do address = "milo@northstar.dev"
 				display_name := os.get_env("MIMAIL_NAME", context.temp_allocator)
 				if len(display_name) == 0 do display_name = "Milo"
-				account, found, aerr := store.store_account_id_by_address(&app.store, address)
+				account, found, aerr := store.store_account_id_by_address(&app.db, address)
 				if len(aerr) > 0 {
 					fmt.eprintln("mimail account:", aerr)
 					delete(aerr)
 				} else {
 					if !found {
-						account, aerr = store.store_insert_account(&app.store, store.Account_Input{
+						account, aerr = store.store_insert_account(&app.db, store.Account_Input{
 							address = address,
 							display_name = display_name,
 							domain = "local",
@@ -614,7 +752,7 @@ main :: proc() {
 						}
 					}
 					if account > 0 {
-						account_row, row_found, row_err := store.store_get_account(&app.store, account)
+						account_row, row_found, row_err := store.store_get_account(&app.db, account)
 						if len(row_err) > 0 {
 							fmt.eprintln("mimail account:", row_err)
 							delete(row_err)
@@ -628,7 +766,7 @@ main :: proc() {
 								archive_max_bytes = account_row.archive_max_bytes,
 								archive_min_free_bytes = account_row.archive_min_free_bytes,
 							}
-							stats, warnings := ingest.ingest_maildir(&app.store, account, opts)
+							stats, warnings := ingest.ingest_maildir(&app.db, account, opts)
 							fmt.printf("mimail ingest: %d listed, %d inserted, %d duplicates, %d archived, %d pruned, %d rules (%d matched), %d failed\n",
 								stats.listed, stats.inserted, stats.duplicates, stats.archived, stats.pruned, stats.rules_run, stats.rules_matched, stats.failed)
 							if len(warnings) > 0 {
@@ -640,9 +778,9 @@ main :: proc() {
 					}
 				}
 			} else {
-				count, cerr := store.store_account_count(&app.store)
+				count, cerr := store.store_account_count(&app.db)
 				if len(cerr) == 0 && count == 0 {
-					if serr := seed_demo_store(&app.store); len(serr) > 0 {
+					if serr := seed_demo_store(&app.db); len(serr) > 0 {
 						fmt.eprintln("mimail seed:", serr)
 						delete(serr)
 					}
@@ -653,9 +791,11 @@ main :: proc() {
 		}
 	}
 	load_messages(&app)
+	load_rules(&app)
 	defer {
 		app_messages_destroy(&app)
-		if app.store_ready do store.store_close(&app.store)
+		if len(app.rules) > 0 do store.rule_rows_destroy(&app.rules)
+		if app.store_ready do store.store_close(&app.db)
 	}
 
 	shot := os.get_env("MIMAIL_SCREENSHOT", context.allocator)

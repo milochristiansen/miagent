@@ -459,6 +459,7 @@ row_object :: proc(row: store.Message_Row) -> json.Object {
 	obj_set(&obj, "snippet", json.String(strings.clone(row.snippet)))
 	obj_set(&obj, "received_at", json.Integer(row.received_at))
 	obj_set(&obj, "is_read", json.Boolean(row.is_read))
+	obj_set(&obj, "priority", json.String(strings.clone(row.priority)))
 	obj_set(&obj, "from", party_object_from_json(row.from_json))
 	return obj
 }

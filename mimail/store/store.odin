@@ -62,6 +62,7 @@ Message_Row :: struct {
 	snippet:     string,
 	body_text:   string,
 	is_read:     bool,
+	priority:    string,
 }
 
 Account_Row :: struct {
@@ -218,10 +219,12 @@ store_index_message :: proc(store: ^Store, id: i64, input: Message_Input) -> str
 
 store_inbox :: proc(store: ^Store, account_id: i64, limit: int = 100) -> (rows: []Message_Row, err: string) {
 	stmt, prep_err := stmt_prepare(store.db, `
-		SELECT id, thread_id, subject, from_json, received_at, snippet, body_text, is_read
-		FROM messages
-		WHERE account_id = ? AND is_archived = 0 AND is_trashed = 0
-		ORDER BY received_at DESC
+		SELECT m.id, m.thread_id, m.subject, m.from_json, m.received_at, m.snippet,
+		       m.body_text, m.is_read, d.priority
+		FROM messages m
+		LEFT JOIN decisions d ON d.message_id = m.id
+		WHERE m.account_id = ? AND m.is_archived = 0 AND m.is_trashed = 0
+		ORDER BY m.received_at DESC
 		LIMIT ?`)
 	if len(prep_err) > 0 do return nil, prep_err
 	defer stmt_finalize(&stmt)
@@ -242,6 +245,7 @@ store_inbox :: proc(store: ^Store, account_id: i64, limit: int = 100) -> (rows: 
 			snippet = stmt_column_text(stmt, 5),
 			body_text = stmt_column_text(stmt, 6),
 			is_read = stmt_column_i64(stmt, 7) != 0,
+			priority = stmt_column_text(stmt, 8),
 		})
 	}
 	return out[:], ""
@@ -249,9 +253,11 @@ store_inbox :: proc(store: ^Store, account_id: i64, limit: int = 100) -> (rows: 
 
 store_search :: proc(store: ^Store, query: string, limit: int = 100) -> (rows: []Message_Row, err: string) {
 	stmt, prep_err := stmt_prepare(store.db, `
-		SELECT m.id, m.thread_id, m.subject, m.from_json, m.received_at, m.snippet, m.body_text, m.is_read
+		SELECT m.id, m.thread_id, m.subject, m.from_json, m.received_at, m.snippet,
+		       m.body_text, m.is_read, d.priority
 		FROM message_fts f
 		JOIN messages m ON m.id = f.rowid
+		LEFT JOIN decisions d ON d.message_id = m.id
 		WHERE message_fts MATCH ? AND m.is_trashed = 0
 		ORDER BY m.received_at DESC
 		LIMIT ?`)
@@ -274,6 +280,7 @@ store_search :: proc(store: ^Store, query: string, limit: int = 100) -> (rows: [
 			snippet = stmt_column_text(stmt, 5),
 			body_text = stmt_column_text(stmt, 6),
 			is_read = stmt_column_i64(stmt, 7) != 0,
+			priority = stmt_column_text(stmt, 8),
 		})
 	}
 	return out[:], ""
@@ -485,6 +492,7 @@ message_row_destroy :: proc(row: ^Message_Row) {
 	delete(row.from_json)
 	delete(row.snippet)
 	delete(row.body_text)
+	delete(row.priority)
 	row^ = {}
 }
 
@@ -822,6 +830,43 @@ store_list_ingest_rules :: proc(store: ^Store) -> (rules: []Rule_Row, err: strin
 		       created_at, updated_at
 		FROM rules
 		WHERE enabled = 1 AND trigger = 'ingest'
+		ORDER BY sort_order, id`)
+	if len(prep_err) > 0 do return nil, prep_err
+	defer stmt_finalize(&stmt)
+	out := make([dynamic]Rule_Row, 0, 8)
+	for {
+		rc := stmt_step(stmt)
+		if rc == SQLITE_DONE do break
+		if rc != SQLITE_ROW do return nil, db_errmsg(store.db)
+		append(&out, Rule_Row{
+			id = stmt_column_text(stmt, 0),
+			name = stmt_column_text(stmt, 1),
+			engine = stmt_column_text(stmt, 2),
+			trigger = stmt_column_text(stmt, 3),
+			runtime = stmt_column_text(stmt, 4),
+			capabilities = stmt_column_text(stmt, 5),
+			enabled = stmt_column_i64(stmt, 6) != 0,
+			sort_order = int(stmt_column_i64(stmt, 7)),
+			authority = stmt_column_text(stmt, 8),
+			definition = stmt_column_text(stmt, 9),
+			source = stmt_column_text(stmt, 10),
+			version = int(stmt_column_i64(stmt, 11)),
+			author = stmt_column_text(stmt, 12),
+			test_summary = stmt_column_text(stmt, 13),
+			last_error = stmt_column_text(stmt, 14),
+			created_at = stmt_column_i64(stmt, 15),
+			updated_at = stmt_column_i64(stmt, 16),
+		})
+	}
+	return out[:], ""
+}
+
+store_list_all_rules :: proc(store: ^Store) -> (rules: []Rule_Row, err: string) {
+	stmt, prep_err := stmt_prepare(store.db, `
+		SELECT id, name, engine, trigger, runtime, capabilities, enabled, sort_order,
+		       authority, definition, source, version, author, test_summary, last_error,
+		       created_at, updated_at
+		FROM rules
 		ORDER BY sort_order, id`)
 	if len(prep_err) > 0 do return nil, prep_err
 	defer stmt_finalize(&stmt)
