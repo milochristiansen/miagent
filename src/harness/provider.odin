@@ -1441,3 +1441,41 @@ harness_complete_in :: proc(project_dir, model, system, prompt: string, max_toke
 harness_complete :: proc(system, prompt: string, max_tokens: int) -> Completion_Result {
 	return harness_complete_in(".", "", system, prompt, max_tokens)
 }
+
+// Buffered_HTTP_Result is a simple JSON POST result for sibling frontends that
+// need a one-shot model call outside the conversation loop.
+Buffered_HTTP_Result :: struct {
+	status: int,
+	body:   string,
+	err:    string,
+}
+
+harness_http_post_json :: proc(url, api_key, body: string) -> Buffered_HTTP_Result {
+	state := HTTP_Collect_State{body = strings.builder_make()}
+	errbuf: [2048]u8
+	status := mi_http_post_stream(
+		cstring_copy(url),
+		cstring_copy(api_key),
+		cstring(raw_data(body)),
+		uint(len(body)),
+		cstring_copy("application/json"),
+		http_collect_cb,
+		&state,
+		&errbuf[0],
+		uint(len(errbuf)),
+		nil,
+	)
+	if status != 0 {
+		delete(state.body.buf)
+		msg := strings.trim_space(string(cstring(&errbuf[0])))
+		if len(msg) == 0 do msg = "HTTP request failed"
+		return Buffered_HTTP_Result{status = int(status), err = strings.clone(msg)}
+	}
+	return Buffered_HTTP_Result{status = 0, body = strings.to_string(state.body)}
+}
+
+buffered_result_destroy :: proc(r: ^Buffered_HTTP_Result) {
+	delete(r.body)
+	delete(r.err)
+	r^ = {}
+}

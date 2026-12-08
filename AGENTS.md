@@ -47,6 +47,7 @@ Open MiMail on a specific view (`daily`, `mail`, `agent`, `rules`, `activity`, `
 ```sh
 MIMAIL_DATA_DIR=/tmp/mimail-data MIMAIL_VIEW=rules ./build/mimail
 MIMAIL_DATA_DIR=/tmp/mimail-data MIMAIL_VIEW=daily MIMAIL_BRIEF=1 ./build/mimail
+MIMAIL_DATA_DIR=/tmp/mimail-data MIMAIL_MAILDIR=/path/to/Maildir MIMAIL_TRIAGE=1 ./build/mimail
 ```
 
 Model triage/brief overrides:
@@ -195,7 +196,8 @@ mimail/           MiMail mail frontend (M1 shell) + planning handoff
   quickrule/      package `quickrule`: JSON condition/action vocabulary -> psychoscript
   notify/         package `notify`: notify-send bridge + quiet-hours policy
   config/         package `mailconfig`: mail-specific config.json load/save
-  triage/         package `triage`: deterministic facts + tool-less model classifier
+  clef/           package `clef`: Cloudflare Clef decision-model client
+  triage/         package `triage`: deterministic facts + Cloudflare Clef classifier
   brief/          package `brief`: deterministic daily brief + optional model prose
   PLAN.md         product/technical plan
   DECISIONS.md    decision log

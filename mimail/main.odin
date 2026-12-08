@@ -1600,6 +1600,9 @@ main :: proc() {
 		}
 	}
 	load_messages(&app)
+	if len(os.get_env("MIMAIL_TRIAGE", context.temp_allocator)) > 0 && app.store_ready {
+		run_model_triage(&app)
+	}
 	load_rules(&app)
 	load_events(&app)
 	load_notifications(&app)

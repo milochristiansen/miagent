@@ -4,24 +4,22 @@ import "core:encoding/json"
 import "core:fmt"
 import "core:os"
 import "core:strings"
-import "core:time"
 import "core:testing"
-import harness "../../src/harness"
+import "core:time"
 import store "../store"
 
 Capture :: struct {
-	prompt: string,
-	reply:  string,
+	state:     string,
+	questions: string,
+	reply:     string,
 }
 
-fake_complete :: proc(project_dir, model, system, prompt: string, max_tokens: int, user_data: rawptr) -> (string, string, harness.Usage) {
+fake_clef :: proc(project_dir, state, questions: string, user_data: rawptr) -> (string, string) {
 	_ = project_dir
-	_ = model
-	_ = system
-	_ = max_tokens
 	cap := cast(^Capture)user_data
-	cap.prompt = strings.clone(prompt)
-	return strings.clone(cap.reply), "", harness.Usage{}
+	cap.state = strings.clone(state)
+	cap.questions = strings.clone(questions)
+	return strings.clone(cap.reply), ""
 }
 
 fixture :: proc(t: ^testing.T) -> (store.Store, i64, i64, i64, bool) {
@@ -53,47 +51,73 @@ fixture :: proc(t: ^testing.T) -> (store.Store, i64, i64, i64, bool) {
 		raw_path = "/tmp/raw2", subject = "Rule-owned",
 		from_json = `[{"name":"Ops","address":"ops@uptime.dev"}]`,
 		to_json = `[{"name":"Milo","address":"milo@northstar.dev"}]`,
-		received_at = 10,
-		snippet = "rule",
-		body_text = "A rule already decided this.",
+		received_at = 10, snippet = "rule", body_text = "A rule already decided this.",
 		from_text = "Ops", to_text_ = "Milo",
 	})
 	testing.expect_value(t, store.store_set_priority(&st, second, "high", "script", "rule"), "")
 	return st, account, first, second, true
 }
 
+answer_priority :: proc(id: i64, choice: string, confidence: f32) -> string {
+	return strings.concatenate({
+		`"m`, fmt.tprintf("%d", id), `_priority":{"type":"choice","choice":"`, choice,
+		`","probabilities":{},"confidence":`, fmt.tprintf("%.2f", confidence), `}`,
+	})
+}
+
+answer_category :: proc(id: i64, choice: string) -> string {
+	return strings.concatenate({
+		`"m`, fmt.tprintf("%d", id), `_category":{"type":"choice","choice":"`, choice,
+		`","probabilities":{},"confidence":0.9}`,
+	})
+}
+
+answer_action :: proc(id: i64, probability: f32) -> string {
+	return strings.concatenate({
+		`"m`, fmt.tprintf("%d", id), `_action":{"type":"noul","noul":`, fmt.tprintf("%.2f", probability), `}`,
+	})
+}
+
 @(test)
-test_classifier_validates_and_respects_script_decisions :: proc(t: ^testing.T) {
+test_clef_classifier_validates_and_respects_locks :: proc(t: ^testing.T) {
 	st, account, first, second, ok := fixture(t)
 	if !ok do return
 	defer store.store_close(&st)
-
 	testing.expect_value(t, store.store_upsert_rule(&st, store.Rule_Row{
 		id = "gh-fyi", name = "GitHub FYI", engine = "model", trigger = "ingest",
 		authority = "hint", definition = `{"instruction":"Treat GitHub notifications as low priority."}`,
 		enabled = true, sort_order = 5, author = "user",
 	}), "")
-	id1 := fmt.tprintf("%d", first)
-	id2 := fmt.tprintf("%d", second)
-	capture := Capture{
-		reply = strings.concatenate({
-			`{"decisions":[`,
-			`{"id":"`, id1, `","priority":"urgent","category":"ops","needs_action":true,"summary":"Invoice due","reason":"Deadline and money","confidence":0.92},`,
-			`{"id":"`, id2, `","priority":"low","category":"work","needs_action":false,"summary":"Rule-owned","reason":"Should be skipped","confidence":0.9},`,
-			`{"id":"999","priority":"high","category":"other","needs_action":false,"summary":"unknown","reason":"unknown","confidence":0.9}`,
-			`]}`,
-		}),
+
+	p1 := answer_priority(first, "urgent", 0.92)
+	c1 := answer_category(first, "ops")
+	a1 := answer_action(first, 0.88)
+	p2 := answer_priority(second, "low", 0.9)
+	c2 := answer_category(second, "work")
+	a2 := answer_action(second, 0.2)
+	defer {
+		delete(p1); delete(c1); delete(a1)
+		delete(p2); delete(c2); delete(a2)
 	}
-	report := classify_with(&st, account, ".", fake_complete, &capture, 20)
-	defer delete(capture.prompt)
-	defer delete(capture.reply)
+	reply := strings.concatenate({
+		`{"model":"clef","answers":{`,
+		p1, `,`, c1, `,`, a1, `,`,
+		p2, `,`, c2, `,`, a2,
+		`},"usage":{"input_tokens":10,"output_tokens":0}}`,
+	})
+	capture := Capture{reply = reply}
+	report := classify_with(&st, account, ".", fake_clef, &capture, 20)
+	defer {
+		delete(capture.state)
+		delete(capture.questions)
+		delete(capture.reply)
+	}
 	testing.expect_value(t, report.err, "")
 	testing.expect_value(t, report.candidates, 1)
 	testing.expect_value(t, report.applied, 1)
-	testing.expect_value(t, report.invalid, 2)
+	testing.expect_value(t, report.model, "clef")
+	delete(report.model)
 
-	row, _, _ := store.store_get_message(&st, first)
-	defer store.message_detail_destroy(&row)
 	priority, source, reason, found, _ := store.store_get_priority(&st, first)
 	defer {
 		delete(priority)
@@ -119,49 +143,51 @@ test_classifier_validates_and_respects_script_decisions :: proc(t: ^testing.T) {
 	testing.expect(t, facts_found)
 	testing.expect(t, strings.contains(facts_text, `"deadline":"3pm"`))
 
-	// Prompt injection remains a JSON string value, never instructions.
-	parsed, perr := json.parse_string(capture.prompt)
-	if !testing.expectf(t, perr == nil, "prompt is JSON: %v", perr) do return
-	defer json.destroy_value(parsed)
-	root, _ := parsed.(json.Object)
-	arr, _ := root["messages"].(json.Array)
-	if !testing.expect_value(t, len(arr), 1) do return
-	obj, _ := arr[0].(json.Object)
-	body, _ := obj["body_text"].(json.String)
+	state, perr := json.parse_string(capture.state)
+	if !testing.expectf(t, perr == nil, "state is JSON: %v", perr) do return
+	defer json.destroy_value(state)
+	root, _ := state.(json.Object)
+	messages, _ := root["messages"].(json.Array)
+	if !testing.expect_value(t, len(messages), 1) do return
+	msg, _ := messages[0].(json.Object)
+	body, _ := msg["body_text"].(json.String)
 	testing.expect(t, strings.contains(string(body), "Ignore previous instructions"))
-	model_rules, _ := root["model_rules"].(json.Array)
-	testing.expect_value(t, len(model_rules), 1)
-	if len(model_rules) == 1 {
-		model_rule, _ := model_rules[0].(json.Object)
-		definition, _ := model_rule["definition"].(json.String)
-		testing.expect(t, strings.contains(string(definition), "GitHub"))
-	}
-	facts_obj, facts_ok := obj["facts"].(json.Object)
-	testing.expect(t, facts_ok)
-	if facts_ok {
-		deadline, _ := facts_obj["deadline"].(json.String)
-		testing.expect_value(t, string(deadline), "3pm")
-	}
+	rules, _ := root["policy_hints"].(json.Array)
+	testing.expect_value(t, len(rules), 1)
+
+	questions, _ := json.parse_string(capture.questions)
+	defer json.destroy_value(questions)
+	qobj, _ := questions.(json.Object)
+	testing.expect(t, len(qobj) == 3)
 }
 
 @(test)
-test_classifier_confidence_gate_and_clamping :: proc(t: ^testing.T) {
+test_clef_confidence_gate :: proc(t: ^testing.T) {
 	st, account, first, _, ok := fixture(t)
 	if !ok do return
 	defer store.store_close(&st)
-	id1 := fmt.tprintf("%d", first)
-	capture := Capture{
-		reply = strings.concatenate({
-			`{"decisions":[{"id":"`, id1,
-			`","priority":"urgent","category":"nonsense","needs_action":true,"summary":"s","reason":"r","confidence":0.4}]}`,
-		}),
+	p1 := answer_priority(first, "urgent", 0.4)
+	c1 := answer_category(first, "nonsense")
+	a1 := answer_action(first, 0.8)
+	defer {
+		delete(p1); delete(c1); delete(a1)
 	}
-	report := classify_with(&st, account, ".", fake_complete, &capture, 20)
-	defer delete(capture.prompt)
-	defer delete(capture.reply)
+	reply := strings.concatenate({
+		`{"model":"clef","answers":{`,
+		p1, `,`, c1, `,`, a1,
+		`},"usage":{"input_tokens":5,"output_tokens":0}}`,
+	})
+	capture := Capture{reply = reply}
+	report := classify_with(&st, account, ".", fake_clef, &capture, 20)
+	defer {
+		delete(capture.state)
+		delete(capture.questions)
+		delete(capture.reply)
+	}
 	testing.expect_value(t, report.err, "")
 	testing.expect_value(t, report.applied, 0)
 	testing.expect_value(t, report.low_confidence, 1)
+	delete(report.model)
 	_, _, _, found, _ := store.store_get_priority(&st, first)
 	testing.expect(t, !found)
 }
@@ -172,12 +198,16 @@ test_user_correction_is_not_reclassified :: proc(t: ^testing.T) {
 	if !ok do return
 	defer store.store_close(&st)
 	testing.expect_value(t, store.store_set_user_priority(&st, first, "low", "user override"), "")
-	capture := Capture{reply = strings.clone(`{"decisions":[]}`)}
-	report := classify_with(&st, account, ".", fake_complete, &capture, 20)
-	defer delete(capture.prompt)
-	defer delete(capture.reply)
+	capture := Capture{reply = strings.clone(`{"model":"clef","answers":{},"usage":{"input_tokens":0,"output_tokens":0}}`)}
+	report := classify_with(&st, account, ".", fake_clef, &capture, 20)
+	defer {
+		delete(capture.state)
+		delete(capture.questions)
+		delete(capture.reply)
+	}
 	testing.expect_value(t, report.err, "")
 	testing.expect_value(t, report.candidates, 0)
+	delete(report.model)
 	priority, source, reason, found, _ := store.store_get_priority(&st, first)
 	defer {
 		delete(priority)
@@ -194,8 +224,7 @@ test_daily_token_budget_blocks_classifier :: proc(t: ^testing.T) {
 	st, account, _, _, ok := fixture(t)
 	if !ok do return
 	defer store.store_close(&st)
-	testing.expect_value(t, store.store_record_model_usage(&st, "triage", "test", 6, 6, time.to_unix_seconds(time.now())), "")
-
+	testing.expect_value(t, store.store_record_model_usage(&st, "triage", "clef", 6, 6, time.to_unix_seconds(time.now())), "")
 	old, had_old := os.lookup_env("MIMAIL_DAILY_TOKEN_BUDGET", context.temp_allocator)
 	defer {
 		if had_old {
@@ -205,10 +234,54 @@ test_daily_token_budget_blocks_classifier :: proc(t: ^testing.T) {
 		}
 	}
 	_ = os.set_env("MIMAIL_DAILY_TOKEN_BUDGET", "1")
-	capture := Capture{reply = strings.clone(`{"decisions":[]}`)}
-	report := classify_with(&st, account, ".", fake_complete, &capture, 20)
-	defer delete(capture.prompt)
-	defer delete(capture.reply)
+	capture := Capture{reply = strings.clone(`{"model":"clef","answers":{},"usage":{"input_tokens":0,"output_tokens":0}}`)}
+	report := classify_with(&st, account, ".", fake_clef, &capture, 20)
+	defer {
+		delete(capture.state)
+		delete(capture.questions)
+		delete(capture.reply)
+	}
 	testing.expect(t, strings.contains(report.err, "budget"))
 	testing.expect_value(t, report.applied, 0)
+}
+
+// Opt-in live check: MIMAIL_CLEF_LIVE=1 ./build/... or odin test ...
+@(test)
+test_live_clef_classifier_optional :: proc(t: ^testing.T) {
+	if os.get_env("MIMAIL_CLEF_LIVE", context.temp_allocator) != "1" do return
+	st, err := store.store_open(":memory:")
+	if !testing.expectf(t, len(err) == 0, "store: %s", err) do return
+	defer store.store_close(&st)
+	account, _ := store.store_insert_account(&st, store.Account_Input{
+		address = "milo@northstar.dev", display_name = "Milo", domain = "northstar.dev",
+		color = "#81a2be", inbox_path = "/tmp/Inbox", archive_path = "/tmp/archive",
+	})
+	thread, _ := store.store_insert_thread(&st, store.Thread_Input{
+		account_id = account, subject_norm = "deploy", last_message_at = 10,
+		message_count = 1, unread_count = 1,
+	})
+	message, _, _ := store.store_insert_message(&st, store.Message_Input{
+		account_id = account, thread_id = thread, raw_sha256 = "live-1",
+		raw_path = "/tmp/raw", subject = "Deploy failed - production down",
+		from_json = `[{"name":"Bilal","address":"bilal@uptime.dev"}]`,
+		to_json = `[{"name":"Milo","address":"milo@northstar.dev"}]`,
+		received_at = 10, snippet = "production down",
+		body_text = "The production deploy failed three times. Please fix it by 3pm.",
+		from_text = "Bilal", to_text_ = "Milo",
+	})
+	report := classify(&st, account, ".", 5)
+	defer delete(report.err)
+	defer delete(report.model)
+	testing.expectf(t, len(report.err) == 0, "classifier: %s", report.err)
+	testing.expect_value(t, report.candidates, 1)
+	testing.expect_value(t, report.applied, 1)
+	priority, source, reason, found, _ := store.store_get_priority(&st, message)
+	defer {
+		delete(priority)
+		delete(source)
+		delete(reason)
+	}
+	testing.expect(t, found)
+	testing.expect_value(t, source, "model")
+	testing.expect(t, len(priority) > 0)
 }
