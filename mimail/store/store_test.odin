@@ -164,3 +164,37 @@ test_mail_host_store_operations :: proc(t: ^testing.T) {
 	testing.expect_value(t, eerr, "")
 	testing.expect(t, event_id > 0)
 }
+
+@(test)
+test_rule_version_history_and_restore :: proc(t: ^testing.T) {
+	s, err := store_open(":memory:")
+	if !testing.expectf(t, len(err) == 0, "store: %s", err) do return
+	defer store_close(&s)
+
+	first := Rule_Row{
+		id = "v", name = "Versioned", engine = "program", trigger = "ingest",
+		authority = "floor", source = `return null;`, sort_order = 10,
+		author = "user", enabled = true, version = 1,
+	}
+	testing.expect_value(t, store_upsert_rule(&s, first), "")
+	first.source = `return { priority: "high" };`
+	testing.expect_value(t, store_upsert_rule(&s, first), "")
+
+	versions, verr := store_list_rule_versions(&s, "v")
+	defer rule_version_rows_destroy(&versions)
+	testing.expect_value(t, verr, "")
+	if !testing.expect_value(t, len(versions), 1) do return
+	testing.expect_value(t, versions[0].version, 1)
+	testing.expect_value(t, versions[0].source, `return null;`)
+
+	testing.expect_value(t, store_restore_rule_version(&s, "v", 1), "")
+	current, found, _ := store_get_rule_by_id(&s, "v")
+	defer rule_row_destroy(&current)
+	testing.expect(t, found)
+	testing.expect_value(t, current.source, `return null;`)
+	testing.expect_value(t, current.version, 3)
+
+	versions2, _ := store_list_rule_versions(&s, "v")
+	defer rule_version_rows_destroy(&versions2)
+	testing.expect_value(t, len(versions2), 2)
+}

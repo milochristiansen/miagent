@@ -14,6 +14,7 @@ import gl "vendor:OpenGL"
 import markdown "../shared/markdown"
 import ui "../shared/ui"
 import ingest "./ingest"
+import mailconfig "./config"
 import rules "./rules"
 import notify "./notify"
 import quickrule "./quickrule"
@@ -34,6 +35,7 @@ View :: enum {
 	Agent,
 	Rules,
 	Activity,
+	Settings,
 }
 
 Nav_Item :: struct {
@@ -47,6 +49,7 @@ NAV := [?]Nav_Item{
 	{.Agent, "Agent"},
 	{.Rules, "Rules"},
 	{.Activity, "Activity"},
+	{.Settings, "Settings"},
 }
 
 Ui_Message :: struct {
@@ -317,6 +320,26 @@ quick_editor_save :: proc(app: ^Mimail_App) {
 	q.open = false
 }
 
+Settings_Editor :: struct {
+	system_notifications: bool,
+	quiet_start:          [16]u8,
+	quiet_end:            [16]u8,
+	note:                 string,
+}
+
+settings_editor_from_config :: proc(s: ^Settings_Editor, cfg: mailconfig.Mail_Config) {
+	s.system_notifications = cfg.system_notifications
+	s.quiet_start = {}
+	s.quiet_end = {}
+	quick_buf_set(s.quiet_start[:], cfg.quiet_start)
+	quick_buf_set(s.quiet_end[:], cfg.quiet_end)
+}
+
+settings_editor_destroy :: proc(s: ^Settings_Editor) {
+	delete(s.note)
+	s^ = {}
+}
+
 Mimail_App :: struct {
 	th:          ui.Theme,
 	f:           ui.Fonts,
@@ -332,10 +355,14 @@ Mimail_App :: struct {
 	account_id:  i64,
 	rules:       []store.Rule_Row,
 	rule_selected: int,
+	rule_history: []store.Rule_Version_Row,
+	rule_history_open: bool,
 	events:      []store.Agent_Event_Row,
 	why_open:    bool,
 	quick:       Quick_Editor,
 	notifications: []store.Notification_Row,
+	mail_config: mailconfig.Mail_Config,
+	settings:    Settings_Editor,
 }
 
 ui_message_clone :: proc(m: Ui_Message) -> Ui_Message {
@@ -519,6 +546,68 @@ load_rules :: proc(app: ^Mimail_App) {
 	if app.rule_selected >= len(app.rules) do app.rule_selected = max(len(app.rules) - 1, 0)
 }
 
+load_rule_history :: proc(app: ^Mimail_App) {
+	if len(app.rule_history) > 0 {
+		store.rule_version_rows_destroy(&app.rule_history)
+	}
+	if !app.store_ready || app.rule_selected < 0 || app.rule_selected >= len(app.rules) do return
+	rule := &app.rules[app.rule_selected]
+	rows, err := store.store_list_rule_versions(&app.db, rule.id)
+	if len(err) > 0 {
+		fmt.eprintln("mimail rule history:", err)
+		delete(err)
+		return
+	}
+	app.rule_history = rows
+}
+
+draw_rule_history :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
+	if !app.rule_history_open do return
+	if app.rule_selected < 0 || app.rule_selected >= len(app.rules) do return
+	th := app.th
+	f := app.f
+	x0 := RAIL_W
+	w := app.width - x0
+	card := ui.rect(x0 + (w - 620) * 0.5, 60, 620, 440)
+	ui.panel(list, card, th.bg_panel, 10, th.border, 1)
+	rule := &app.rules[app.rule_selected]
+	ui.text_font(list, f.ui, 18, card.x + 20, card.y + 16, th.fg, fmt.tprintf("History · %s", rule.name))
+	ui.text_font(list, f.ui, 11, card.x + 20, card.y + 40, th.fg_faint,
+		"Restoring creates a new version and keeps the old program snapshotted.")
+
+	restore_version: int = 0
+	y := card.y + 72
+	for v in app.rule_history {
+		row := ui.rect(card.x + 20, y, card.w - 40, 54)
+		ui.panel(list, row, th.bg_raised, 6, th.border_soft, 1)
+		ui.text_font(list, f.mono, 11, row.x + 12, row.y + 10, th.fg, fmt.tprintf("v%d", v.version))
+		ui.text_font(list, f.ui, 11, row.x + 64, row.y + 10, th.fg_dim,
+			fmt.tprintf("%s · %s · v%d", v.author, v.authority, v.version))
+		ui.text_elided(list, f.mono, 10, row.x + 12, row.y + 30, row.w - 130, th.fg_faint, source_excerpt(v.source))
+		if ui.button(list, ui.zstr(fmt.tprintf("##restore-%d", v.version)), ui.rect(row.x + row.w - 92, row.y + 14, 80, 26),
+			"Restore", f.ui, 10.5, th.fg, th.bg_panel, th.bg_hover, th.bg_active, 5, th.border_soft) {
+			restore_version = v.version
+		}
+		y += 60
+	}
+	if len(app.rule_history) == 0 {
+		ui.text_font(list, f.ui, 12, card.x + 20, card.y + 90, th.fg_dim, "No prior versions yet.")
+	}
+	if ui.button(list, ui.zstr("##history-close"), ui.rect(card.x + card.w - 100, card.y + card.h - 40, 80, 26),
+		"Close", f.ui, 11, th.fg_dim, th.bg_raised, th.bg_hover, th.bg_active, 5, th.border_soft) {
+		app.rule_history_open = false
+	}
+	if restore_version > 0 {
+		if err := store.store_restore_rule_version(&app.db, rule.id, restore_version); len(err) > 0 {
+			fmt.eprintln("mimail restore:", err)
+			delete(err)
+		} else {
+			load_rules(app)
+			load_rule_history(app)
+		}
+	}
+}
+
 load_events :: proc(app: ^Mimail_App) {
 	if len(app.events) > 0 {
 		store.agent_event_rows_destroy(&app.events)
@@ -663,6 +752,7 @@ draw_message_list :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 	case .Agent: title = "Agent"
 	case .Rules: title = "Rules"
 	case .Activity: title = "Activity"
+	case .Settings: title = "Settings"
 	case .Mail: title = "Inbox"
 	}
 	ui.text_font(list, f.ui, 20, x + 20, 20, th.fg, title)
@@ -975,6 +1065,7 @@ draw_rules :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 		"Stored psychoscript programs. Every run is audited and reversible.")
 	if ui.button(list, ui.zstr("##new-quick-rule"), ui.rect(x + w - 160, 20, 140, 28), "New quick rule", f.ui, 11.5,
 		th.fg, th.bg_raised, th.bg_hover, th.bg_active, 6, th.border_soft) {
+		app.rule_history_open = false
 		quick_editor_reset(&app.quick)
 	}
 
@@ -992,7 +1083,10 @@ draw_rules :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 		row := ui.rect(row_x, y, row_w, 78)
 		hit_w := row_w - 96
 		if ui.hit(ui.zstr(fmt.tprintf("##rule-%d", i)), ui.rect(row.x, row.y, hit_w, row.h)) {
-			app.rule_selected = i
+			if app.rule_selected != i {
+				app.rule_selected = i
+				app.rule_history_open = false
+			}
 		}
 		if app.rule_selected == i {
 			ui.panel(list, row, th.bg_raised, 7, th.border_soft, 1)
@@ -1036,6 +1130,13 @@ draw_rules :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 	ui.text_font(list, f.ui, 18, dx, 28, th.fg, rule.name)
 	ui.text_font(list, f.ui, SMALL_PX, dx, 58, th.fg_faint,
 		fmt.tprintf("%s · %s · %s", rule.engine, rule.authority, rule.trigger))
+	history_rect := ui.rect(dx + dw - 196, 24, 92, 26)
+	if ui.button(list, ui.zstr(fmt.tprintf("##rule-history-%d", app.rule_selected)), history_rect, "History", f.ui, 11.5,
+		th.fg, th.bg_raised, th.bg_hover, th.bg_active, 5, th.border_soft) {
+		app.quick.open = false
+		app.rule_history_open = true
+		load_rule_history(app)
+	}
 	test_rect := ui.rect(dx + dw - 96, 24, 92, 26)
 	if ui.button(list, ui.zstr(fmt.tprintf("##rule-test-%d", app.rule_selected)), test_rect, "Test", f.ui, 11.5,
 		th.fg, th.bg_raised, th.bg_hover, th.bg_active, 5, th.border_soft) {
@@ -1069,6 +1170,56 @@ draw_rules :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 	draw_quick_editor(app, list)
 }
 
+draw_settings :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
+	th := app.th
+	f := app.f
+	x := RAIL_W
+	w := app.width - x
+	h := app.height
+	ui.panel(list, ui.rect(x, 0, w, h), th.bg, 0)
+	ui.text_font(list, f.ui, 24, x + 28, 20, th.fg, "Settings")
+	ui.text_font(list, f.ui, SMALL_PX, x + 28, 54, th.fg_faint,
+		"Mail-specific settings live in ~/.config/miagent/mimail/config.json.")
+
+	q := &app.settings
+	card := ui.rect(x + 24, 92, min(f32(560), w - 48), 270)
+	ui.panel(list, card, th.bg_panel, 8, th.border_soft, 1)
+	ui.text_font(list, f.ui, 15, card.x + 18, card.y + 14, th.fg, "Notifications")
+	ui.text_font(list, f.ui, 11, card.x + 18, card.y + 36, th.fg_faint,
+		"System notifications use notify-send. In-app toasts are always shown.")
+
+	y := card.y + 64
+	quick_toggle(list, "##set-system-notify", card.x + 18, y, &q.system_notifications, "System", f.ui, th)
+	y += 44
+	ui.text_font(list, f.ui, 12, card.x + 18, y + 5, th.fg_dim, "Quiet start")
+	quick_input("##set-quiet-start", q.quiet_start[:], card.x + 130, y, 120)
+	ui.text_font(list, f.ui, 12, card.x + 270, y + 5, th.fg_dim, "Quiet end")
+	quick_input("##set-quiet-end", q.quiet_end[:], card.x + 360, y, 120)
+	ui.text_font(list, f.ui, 10, card.x + 18, y + 32, th.fg_faint, "HH:MM, local time. Leave both empty to disable quiet hours.")
+	y += 74
+	if ui.button(list, ui.zstr("##settings-save"), ui.rect(card.x + 18, y, 130, 30), "Save settings", f.ui, 12,
+		th.bg, th.accent, th.accent_hi, th.accent_hi, 6) {
+		cfg := mailconfig.Mail_Config{
+			system_notifications = q.system_notifications,
+			quiet_start = strings.clone(quick_buf_string(q.quiet_start[:])),
+			quiet_end = strings.clone(quick_buf_string(q.quiet_end[:])),
+		}
+		if err := mailconfig.save(cfg); len(err) > 0 {
+			mailconfig.destroy(&cfg)
+			delete(q.note)
+			q.note = err
+		} else {
+			mailconfig.destroy(&app.mail_config)
+			app.mail_config = cfg
+			delete(q.note)
+			q.note = strings.clone("Saved.")
+		}
+	}
+	if len(q.note) > 0 {
+		ui.text_font(list, f.ui, 11, card.x + 160, y + 9, th.fg_dim, q.note)
+	}
+}
+
 draw_placeholder :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 	th := app.th
 	f := app.f
@@ -1080,6 +1231,7 @@ draw_placeholder :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 	case .Agent: title = "Agent"
 	case .Rules: title = "Rules"
 	case .Activity: title = "Activity"
+	case .Settings: title = "Settings"
 	case .Mail: title = "Mail"
 	}
 	ui.text_font(list, f.ui, 24, x + 32, 72, th.fg, title)
@@ -1105,6 +1257,8 @@ mimail_frame :: proc(app: ^Mimail_App) {
 		draw_rules(app, list)
 	case .Activity:
 		draw_activity(app, list)
+	case .Settings:
+		draw_settings(app, list)
 	case .Daily, .Agent:
 		draw_placeholder(app, list)
 	}
@@ -1190,6 +1344,15 @@ main :: proc() {
 	case "agent": app.view = .Agent
 	case "rules": app.view = .Rules
 	case "activity": app.view = .Activity
+	case "settings": app.view = .Settings
+	}
+
+	mail_cfg, config_note := mailconfig.load()
+	app.mail_config = mail_cfg
+	settings_editor_from_config(&app.settings, app.mail_config)
+	if len(config_note) > 0 {
+		fmt.eprintln("mimail config:", config_note)
+		delete(config_note)
 	}
 
 	// Mail state is separate from MiAgent's sessions. MIMAIL_DATA_DIR is a
@@ -1268,7 +1431,9 @@ main :: proc() {
 								if len(nerr) > 0 {
 									delete(nerr)
 								} else if len(notes) > 0 {
-									cfg := notify.config_from_env()
+									cfg := notify.config_from_values(app.mail_config.system_notifications,
+										app.mail_config.quiet_start, app.mail_config.quiet_end)
+									cfg = notify.apply_env_overrides(cfg)
 									sent, nsend_err := notify.send(notes[0].title, notes[0].body, cfg)
 									if sent do fmt.printf("mimail system notification sent\n")
 									if len(nsend_err) > 0 {
@@ -1311,9 +1476,12 @@ main :: proc() {
 	defer {
 		app_messages_destroy(&app)
 		if len(app.rules) > 0 do store.rule_rows_destroy(&app.rules)
+		if len(app.rule_history) > 0 do store.rule_version_rows_destroy(&app.rule_history)
 		if len(app.events) > 0 do store.agent_event_rows_destroy(&app.events)
 		if len(app.notifications) > 0 do store.notification_rows_destroy(&app.notifications)
 		quick_editor_destroy(&app.quick)
+		settings_editor_destroy(&app.settings)
+		mailconfig.destroy(&app.mail_config)
 		if app.store_ready do store.store_close(&app.db)
 	}
 

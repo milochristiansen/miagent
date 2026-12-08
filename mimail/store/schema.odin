@@ -284,3 +284,31 @@ CREATE TABLE IF NOT EXISTS rule_stats (
 );
 PRAGMA user_version = 3;
 `
+
+// V4 keeps an immutable snapshot of every rule version so the UI can inspect
+// and restore earlier programs.
+SCHEMA_V4 :: `
+CREATE TABLE IF NOT EXISTS rule_versions (
+  id            INTEGER PRIMARY KEY,
+  rule_id       TEXT NOT NULL,
+  version       INTEGER NOT NULL,
+  name          TEXT NOT NULL,
+  engine        TEXT NOT NULL,
+  trigger       TEXT NOT NULL,
+  runtime       TEXT NOT NULL,
+  capabilities  TEXT,
+  enabled       INTEGER NOT NULL,
+  sort_order    INTEGER NOT NULL,
+  authority     TEXT NOT NULL,
+  definition    TEXT,
+  source        TEXT,
+  author        TEXT NOT NULL,
+  test_summary  TEXT,
+  last_error    TEXT,
+  created_at    INTEGER NOT NULL,
+  updated_at    INTEGER NOT NULL,
+  UNIQUE(rule_id, version)
+);
+CREATE INDEX IF NOT EXISTS rule_versions_rule ON rule_versions(rule_id, version DESC);
+PRAGMA user_version = 4;
+`

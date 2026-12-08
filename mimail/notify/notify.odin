@@ -15,19 +15,35 @@ System_Config :: struct {
 	quiet_end:   int,
 }
 
-config_from_env :: proc() -> System_Config {
-	cfg := System_Config{enabled = true}
-	if v := os.get_env("MIMAIL_SYSTEM_NOTIFY", context.temp_allocator); len(v) > 0 {
-		cfg.enabled = !(v == "0" || strings.equal_fold(v, "false") || strings.equal_fold(v, "off") || strings.equal_fold(v, "no"))
-	}
-	start := parse_hhmm(os.get_env("MIMAIL_QUIET_START", context.temp_allocator))
-	end := parse_hhmm(os.get_env("MIMAIL_QUIET_END", context.temp_allocator))
+config_from_values :: proc(enabled: bool, quiet_start, quiet_end: string) -> System_Config {
+	cfg := System_Config{enabled = enabled}
+	start := parse_hhmm(quiet_start)
+	end := parse_hhmm(quiet_end)
 	if start >= 0 && end >= 0 && start != end {
 		cfg.has_quiet = true
 		cfg.quiet_start = start
 		cfg.quiet_end = end
 	}
 	return cfg
+}
+
+apply_env_overrides :: proc(cfg: System_Config) -> System_Config {
+	out := cfg
+	if v := os.get_env("MIMAIL_SYSTEM_NOTIFY", context.temp_allocator); len(v) > 0 {
+		out.enabled = !(v == "0" || strings.equal_fold(v, "false") || strings.equal_fold(v, "off") || strings.equal_fold(v, "no"))
+	}
+	start := parse_hhmm(os.get_env("MIMAIL_QUIET_START", context.temp_allocator))
+	end := parse_hhmm(os.get_env("MIMAIL_QUIET_END", context.temp_allocator))
+	if start >= 0 && end >= 0 && start != end {
+		out.has_quiet = true
+		out.quiet_start = start
+		out.quiet_end = end
+	}
+	return out
+}
+
+config_from_env :: proc() -> System_Config {
+	return apply_env_overrides(System_Config{enabled = true})
 }
 
 parse_hhmm :: proc(value: string) -> int {

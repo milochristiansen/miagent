@@ -101,6 +101,10 @@ store_open :: proc(path: string) -> (store: Store, err: string) {
 		store_close(&store)
 		return {}, fmt.aprintf("applying schema v3: %s", e)
 	}
+	if e := db_exec(store.db, SCHEMA_V4); len(e) > 0 {
+		store_close(&store)
+		return {}, fmt.aprintf("applying schema v4: %s", e)
+	}
 	return store, ""
 }
 
@@ -800,6 +804,12 @@ rule_row_destroy :: proc(r: ^Rule_Row) {
 }
 
 store_upsert_rule :: proc(store: ^Store, r: Rule_Row) -> string {
+	if existing, found, eerr := store_get_rule_by_id(store, r.id); len(eerr) > 0 {
+		return eerr
+	} else if found {
+		defer rule_row_destroy(&existing)
+		if serr := store_snapshot_rule(store, existing); len(serr) > 0 do return serr
+	}
 	stmt, err := stmt_prepare(store.db, `
 		INSERT INTO rules
 			(id, name, engine, trigger, runtime, capabilities, enabled, sort_order,
@@ -1351,4 +1361,187 @@ store_unread_notification_count :: proc(store: ^Store) -> (count: i64, err: stri
 	defer stmt_finalize(&stmt)
 	if rc := stmt_step(stmt); rc != SQLITE_ROW do return 0, db_errmsg(store.db)
 	return stmt_column_i64(stmt, 0), ""
+}
+
+// store_get_rule_by_id returns the full rule plus current stats.
+store_get_rule_by_id :: proc(store: ^Store, id: string) -> (row: Rule_Row, found: bool, err: string) {
+	stmt, prep_err := stmt_prepare(store.db, `
+		SELECT r.id, r.name, r.engine, r.trigger, r.runtime, r.capabilities, r.enabled, r.sort_order,
+		       r.authority, r.definition, r.source, r.version, r.author, r.test_summary, r.last_error,
+		       r.created_at, r.updated_at,
+		       COALESCE(s.runs, 0), COALESCE(s.matches, 0), COALESCE(s.errors, 0),
+		       COALESCE(s.consecutive_errors, 0), COALESCE(s.last_run_at, 0), s.last_error
+		FROM rules r LEFT JOIN rule_stats s ON s.rule_id = r.id
+		WHERE r.id = ?`)
+	if len(prep_err) > 0 do return {}, false, prep_err
+	defer stmt_finalize(&stmt)
+	stmt_bind_text(stmt, 1, id)
+	rc := stmt_step(stmt)
+	if rc == SQLITE_DONE do return {}, false, ""
+	if rc != SQLITE_ROW do return {}, false, db_errmsg(store.db)
+	return Rule_Row{
+		id = stmt_column_text(stmt, 0),
+		name = stmt_column_text(stmt, 1),
+		engine = stmt_column_text(stmt, 2),
+		trigger = stmt_column_text(stmt, 3),
+		runtime = stmt_column_text(stmt, 4),
+		capabilities = stmt_column_text(stmt, 5),
+		enabled = stmt_column_i64(stmt, 6) != 0,
+		sort_order = int(stmt_column_i64(stmt, 7)),
+		authority = stmt_column_text(stmt, 8),
+		definition = stmt_column_text(stmt, 9),
+		source = stmt_column_text(stmt, 10),
+		version = int(stmt_column_i64(stmt, 11)),
+		author = stmt_column_text(stmt, 12),
+		test_summary = stmt_column_text(stmt, 13),
+		last_error = stmt_column_text(stmt, 14),
+		created_at = stmt_column_i64(stmt, 15),
+		updated_at = stmt_column_i64(stmt, 16),
+		runs = int(stmt_column_i64(stmt, 17)),
+		matches = int(stmt_column_i64(stmt, 18)),
+		errors = int(stmt_column_i64(stmt, 19)),
+		consecutive_errors = int(stmt_column_i64(stmt, 20)),
+		last_run_at = stmt_column_i64(stmt, 21),
+		last_run_error = stmt_column_text(stmt, 22),
+	}, true, ""
+}
+
+store_snapshot_rule :: proc(store: ^Store, r: Rule_Row) -> string {
+	stmt, err := stmt_prepare(store.db, `
+		INSERT OR IGNORE INTO rule_versions
+			(rule_id, version, name, engine, trigger, runtime, capabilities, enabled,
+			 sort_order, authority, definition, source, author, test_summary, last_error,
+			 created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+	if len(err) > 0 do return err
+	defer stmt_finalize(&stmt)
+	stmt_bind_text(stmt, 1, r.id)
+	stmt_bind_i64(stmt, 2, i64(r.version))
+	stmt_bind_text(stmt, 3, r.name)
+	stmt_bind_text(stmt, 4, r.engine)
+	stmt_bind_text(stmt, 5, r.trigger)
+	stmt_bind_text(stmt, 6, r.runtime)
+	stmt_bind_text(stmt, 7, r.capabilities)
+	stmt_bind_i64(stmt, 8, r.enabled ? 1 : 0)
+	stmt_bind_i64(stmt, 9, i64(r.sort_order))
+	stmt_bind_text(stmt, 10, r.authority)
+	stmt_bind_text(stmt, 11, r.definition)
+	stmt_bind_text(stmt, 12, r.source)
+	stmt_bind_text(stmt, 13, r.author)
+	stmt_bind_text(stmt, 14, r.test_summary)
+	stmt_bind_text(stmt, 15, r.last_error)
+	stmt_bind_i64(stmt, 16, r.created_at)
+	stmt_bind_i64(stmt, 17, r.updated_at)
+	if rc := stmt_step(stmt); rc != SQLITE_DONE do return db_errmsg(store.db)
+	return ""
+}
+
+Rule_Version_Row :: struct {
+	id:           i64,
+	rule_id:      string,
+	version:      int,
+	name:         string,
+	engine:       string,
+	trigger:      string,
+	runtime:      string,
+	capabilities: string,
+	enabled:      bool,
+	sort_order:   int,
+	authority:    string,
+	definition:   string,
+	source:       string,
+	author:       string,
+	test_summary: string,
+	last_error:   string,
+	created_at:   i64,
+	updated_at:   i64,
+}
+
+rule_version_row_destroy :: proc(r: ^Rule_Version_Row) {
+	delete(r.rule_id)
+	delete(r.name)
+	delete(r.engine)
+	delete(r.trigger)
+	delete(r.runtime)
+	delete(r.capabilities)
+	delete(r.authority)
+	delete(r.definition)
+	delete(r.source)
+	delete(r.author)
+	delete(r.test_summary)
+	delete(r.last_error)
+	r^ = {}
+}
+
+rule_version_rows_destroy :: proc(rows: ^[]Rule_Version_Row) {
+	for &r in rows^ do rule_version_row_destroy(&r)
+	delete(rows^)
+	rows^ = nil
+}
+
+store_list_rule_versions :: proc(store: ^Store, rule_id: string) -> (rows: []Rule_Version_Row, err: string) {
+	stmt, prep_err := stmt_prepare(store.db, `
+		SELECT id, rule_id, version, name, engine, trigger, runtime, capabilities, enabled,
+		       sort_order, authority, definition, source, author, test_summary, last_error,
+		       created_at, updated_at
+		FROM rule_versions WHERE rule_id = ? ORDER BY version DESC`)
+	if len(prep_err) > 0 do return nil, prep_err
+	defer stmt_finalize(&stmt)
+	stmt_bind_text(stmt, 1, rule_id)
+	out := make([dynamic]Rule_Version_Row, 0, 16)
+	for {
+		rc := stmt_step(stmt)
+		if rc == SQLITE_DONE do break
+		if rc != SQLITE_ROW do return nil, db_errmsg(store.db)
+		append(&out, Rule_Version_Row{
+			id = stmt_column_i64(stmt, 0),
+			rule_id = stmt_column_text(stmt, 1),
+			version = int(stmt_column_i64(stmt, 2)),
+			name = stmt_column_text(stmt, 3),
+			engine = stmt_column_text(stmt, 4),
+			trigger = stmt_column_text(stmt, 5),
+			runtime = stmt_column_text(stmt, 6),
+			capabilities = stmt_column_text(stmt, 7),
+			enabled = stmt_column_i64(stmt, 8) != 0,
+			sort_order = int(stmt_column_i64(stmt, 9)),
+			authority = stmt_column_text(stmt, 10),
+			definition = stmt_column_text(stmt, 11),
+			source = stmt_column_text(stmt, 12),
+			author = stmt_column_text(stmt, 13),
+			test_summary = stmt_column_text(stmt, 14),
+			last_error = stmt_column_text(stmt, 15),
+			created_at = stmt_column_i64(stmt, 16),
+			updated_at = stmt_column_i64(stmt, 17),
+		})
+	}
+	return out[:], ""
+}
+
+store_restore_rule_version :: proc(store: ^Store, rule_id: string, version: int) -> string {
+	versions, err := store_list_rule_versions(store, rule_id)
+	if len(err) > 0 do return err
+	defer rule_version_rows_destroy(&versions)
+	for v in versions {
+		if v.version != version do continue
+		row := Rule_Row{
+			id = v.rule_id,
+			name = v.name,
+			engine = v.engine,
+			trigger = v.trigger,
+			runtime = v.runtime,
+			capabilities = v.capabilities,
+			enabled = v.enabled,
+			sort_order = v.sort_order,
+			authority = v.authority,
+			definition = v.definition,
+			source = v.source,
+			author = v.author,
+			test_summary = v.test_summary,
+			last_error = v.last_error,
+			created_at = v.created_at,
+			updated_at = v.updated_at,
+		}
+		return store_upsert_rule(store, row)
+	}
+	return "rule version not found"
 }
