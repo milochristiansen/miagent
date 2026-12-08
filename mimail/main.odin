@@ -610,13 +610,28 @@ main :: proc() {
 						}
 					}
 					if account > 0 {
-						raw_dir := fmt.tprintf("%s/raw", data_dir)
-						stats, warnings := ingest.ingest_maildir(&app.store, account, maildir_root, raw_dir)
-						fmt.printf("mimail ingest: %d listed, %d inserted, %d duplicates, %d failed\n",
-							stats.listed, stats.inserted, stats.duplicates, stats.failed)
-						if len(warnings) > 0 {
-							fmt.eprintln("mimail ingest warnings:", warnings)
-							delete(warnings)
+						account_row, row_found, row_err := store.store_get_account(&app.store, account)
+						if len(row_err) > 0 {
+							fmt.eprintln("mimail account:", row_err)
+							delete(row_err)
+						} else if row_found {
+							archive_root := account_row.archive_path
+							if len(archive_root) == 0 do archive_root = fmt.tprintf("%s/archive", data_dir)
+							opts := ingest.Ingest_Options{
+								maildir_root = maildir_root,
+								raw_dir = fmt.tprintf("%s/raw", data_dir),
+								archive_root = archive_root,
+								archive_max_bytes = account_row.archive_max_bytes,
+								archive_min_free_bytes = account_row.archive_min_free_bytes,
+							}
+							stats, warnings := ingest.ingest_maildir(&app.store, account, opts)
+							fmt.printf("mimail ingest: %d listed, %d inserted, %d duplicates, %d archived, %d pruned, %d failed\n",
+								stats.listed, stats.inserted, stats.duplicates, stats.archived, stats.pruned, stats.failed)
+							if len(warnings) > 0 {
+								fmt.eprintln("mimail ingest warnings:", warnings)
+								delete(warnings)
+							}
+							store.account_row_destroy(&account_row)
 						}
 					}
 				}

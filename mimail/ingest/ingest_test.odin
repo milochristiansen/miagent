@@ -5,14 +5,31 @@ import "core:os"
 import "core:testing"
 import store "../store"
 
+archive_entry_count :: proc(root: string) -> int {
+	infos, err := os.read_all_directory_by_path(root, context.temp_allocator)
+	if err != nil do return 0
+	defer os.file_info_slice_delete(infos, context.temp_allocator)
+	count := 0
+	for info in infos {
+		if info.type == .Regular && len(info.name) > len(".eml.zst") &&
+		   info.name[len(info.name) - len(".eml.zst"):] == ".eml.zst" {
+			count += 1
+		}
+	}
+	return count
+}
+
 @(test)
-test_ingest_maildir_is_idempotent :: proc(t: ^testing.T) {
+test_ingest_maildir_commits_then_archives :: proc(t: ^testing.T) {
 	root := fmt.tprintf("/tmp/mimail-ingest-test-%d", os.get_pid())
 	raw_dir := fmt.tprintf("%s-raw", root)
+	archive_root := fmt.tprintf("%s-archive", root)
 	os.remove_all(root)
 	os.remove_all(raw_dir)
+	os.remove_all(archive_root)
 	defer os.remove_all(root)
 	defer os.remove_all(raw_dir)
+	defer os.remove_all(archive_root)
 
 	_ = os.make_directory_all(fmt.tprintf("%s/new", root))
 	_ = os.make_directory_all(fmt.tprintf("%s/cur", root))
@@ -29,8 +46,10 @@ test_ingest_maildir_is_idempotent :: proc(t: ^testing.T) {
 		"Content-Type: text/plain; charset=utf-8\r\n" +
 		"\r\n" +
 		"Are you free for lunch today?\r\n"
-	if !testing.expectf(t, os.write_entire_file(fmt.tprintf("%s/new/deploy.eml", root), first) == nil, "write deploy") do return
-	if !testing.expectf(t, os.write_entire_file(fmt.tprintf("%s/cur/lunch.eml", root), second) == nil, "write lunch") do return
+	first_path := fmt.tprintf("%s/new/deploy.eml", root)
+	second_path := fmt.tprintf("%s/cur/lunch.eml", root)
+	if !testing.expectf(t, os.write_entire_file(first_path, first) == nil, "write deploy") do return
+	if !testing.expectf(t, os.write_entire_file(second_path, second) == nil, "write lunch") do return
 
 	st, err := store.store_open(":memory:")
 	if !testing.expectf(t, len(err) == 0, "store: %s", err) do return
@@ -41,16 +60,35 @@ test_ingest_maildir_is_idempotent :: proc(t: ^testing.T) {
 		domain = "northstar.dev",
 		color = "#81a2be",
 		inbox_path = root,
-		archive_path = "/tmp/archive",
+		archive_path = archive_root,
 	})
 	if !testing.expectf(t, len(aerr) == 0, "account: %s", aerr) do return
 
-	stats, warnings := ingest_maildir(&st, account, root, raw_dir)
+	opts := Ingest_Options{
+		maildir_root = root,
+		raw_dir = raw_dir,
+		archive_root = archive_root,
+		archive_max_bytes = 250 * 1024 * 1024 * 1024,
+		archive_min_free_bytes = 0,
+	}
+	stats, warnings := ingest_maildir(&st, account, opts)
 	testing.expect_value(t, warnings, "")
 	testing.expect_value(t, stats.listed, 2)
 	testing.expect_value(t, stats.inserted, 2)
 	testing.expect_value(t, stats.duplicates, 0)
+	testing.expect_value(t, stats.archived, 2)
 	testing.expect_value(t, stats.failed, 0)
+
+	// Commit-then-archive removes the inbox originals and leaves compressed
+	// originals plus raw local copies.
+	testing.expect(t, !os.exists(first_path))
+	testing.expect(t, !os.exists(second_path))
+	testing.expect_value(t, archive_entry_count(archive_root), 2)
+	raw_entries, raw_err := os.read_all_directory_by_path(raw_dir, context.temp_allocator)
+	if testing.expectf(t, raw_err == nil, "reading raw dir: %v", raw_err) {
+		testing.expect_value(t, len(raw_entries), 2)
+		os.file_info_slice_delete(raw_entries, context.temp_allocator)
+	}
 
 	inbox, ierr := store.store_inbox(&st, account, 10)
 	defer store.message_rows_destroy(&inbox)
@@ -64,16 +102,24 @@ test_ingest_maildir_is_idempotent :: proc(t: ^testing.T) {
 	testing.expect_value(t, found[0].subject, "Deploy failed")
 	testing.expect(t, len(found[0].body_text) > 0)
 
-	// The raw copy is authoritative and content-addressed.
-	raw_entries, raw_err := os.read_all_directory_by_path(raw_dir, context.temp_allocator)
-	if testing.expectf(t, raw_err == nil, "reading raw dir: %v", raw_err) {
-		testing.expect_value(t, len(raw_entries), 2)
-		os.file_info_slice_delete(raw_entries, context.temp_allocator)
-	}
-
-	again, again_warnings := ingest_maildir(&st, account, root, raw_dir)
+	// Re-deliver the same bytes. The ledger must collapse them, and MiMail
+	// should clear the duplicate inbox files without re-archiving.
+	_ = os.write_entire_file(first_path, first)
+	_ = os.write_entire_file(second_path, second)
+	again, again_warnings := ingest_maildir(&st, account, opts)
 	testing.expect_value(t, again_warnings, "")
 	testing.expect_value(t, again.listed, 2)
 	testing.expect_value(t, again.inserted, 0)
 	testing.expect_value(t, again.duplicates, 2)
+	testing.expect_value(t, again.failed, 0)
+	testing.expect(t, !os.exists(first_path))
+	testing.expect(t, !os.exists(second_path))
+
+	// A one-byte cap forces the storage policy to prune both archive files.
+	opts.archive_max_bytes = 1
+	pruned, prune_warnings := ingest_maildir(&st, account, opts)
+	testing.expect_value(t, prune_warnings, "")
+	testing.expect_value(t, pruned.listed, 0)
+	testing.expect_value(t, pruned.pruned, 2)
+	testing.expect_value(t, archive_entry_count(archive_root), 0)
 }

@@ -153,10 +153,12 @@ code-runtime/     in-process psychoscript runtime shared with MiMail
 mimail/           MiMail mail frontend (M1 shell) + planning handoff
   main.odin       three-pane inbox/ui shell over shared ui + markdown
   sqlite.c        minimal SQLite C shim (Odin has no stdlib binding)
+  archive.c       zstd compression + flock shim for the archive
   store/          package `store`: schema, SQLite, accounts/threads/messages/FTS
   maildir/        package `maildir`: new/cur enumeration, stat, SHA-256
   mime/           package `mime`: tolerant headers/multipart/QP/base64/HTML-to-text
-  ingest/         package `ingest`: Maildir -> MIME -> raw copy -> SQLite ledger
+  ingest/         package `ingest`: Maildir -> MIME -> raw copy -> SQLite -> archive
+  archive/        package `archive`: zstd put/restore, manifest, lock, cap pruning
   PLAN.md         product/technical plan
   DECISIONS.md    decision log
   MIGRATION.md    target layout and phased move checklist

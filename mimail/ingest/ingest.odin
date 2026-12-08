@@ -1,12 +1,15 @@
-// Local Maildir ingest: list, hash, parse, commit raw, and record the sync
-// ledger. Moving the original to the server archive is M2; this pass leaves the
-// Maildir untouched and is therefore safe to run repeatedly.
+// Local Maildir ingest: list, hash, parse, commit raw, record the sync ledger,
+// then archive the original and remove it from the inbox. The ordering is the
+// crash-safety invariant: an inbox file is unacknowledged until the DB commit
+// succeeds; archive failure leaves it in place for the next pass.
 package ingest
 
 import "core:encoding/json"
 import "core:fmt"
 import "core:os"
 import "core:strings"
+import "core:time"
+import archive "../archive"
 import maildir "../maildir"
 import mime "../mime"
 import store "../store"
@@ -15,7 +18,17 @@ Stats :: struct {
 	listed:     int,
 	inserted:   int,
 	duplicates: int,
+	archived:   int,
+	pruned:     int,
 	failed:     int,
+}
+
+Ingest_Options :: struct {
+	maildir_root:           string,
+	raw_dir:                string,
+	archive_root:           string,
+	archive_max_bytes:      i64,
+	archive_min_free_bytes: i64,
 }
 
 Address_Json :: struct {
@@ -29,23 +42,60 @@ Ingest_Outcome :: enum {
 	Failed,
 }
 
-ingest_maildir :: proc(st: ^store.Store, account_id: i64, maildir_root, raw_dir: string) -> (Stats, string) {
+ingest_maildir :: proc(st: ^store.Store, account_id: i64, opts: Ingest_Options) -> (Stats, string) {
 	warnings := ""
-	messages, scan_warnings := maildir.scan(maildir_root)
+	messages, scan_warnings := maildir.scan(opts.maildir_root)
 	defer maildir.maildir_messages_destroy(&messages)
 	if len(scan_warnings) > 0 {
 		warnings = append_warning(warnings, scan_warnings)
 		delete(scan_warnings)
 	}
-	if !os.exists(raw_dir) {
-		if err := os.make_directory_all(raw_dir); err != nil {
-			return {}, append_warning(warnings, fmt.aprintf("creating raw dir %s: %v", raw_dir, err))
+	if !os.exists(opts.raw_dir) {
+		if err := os.make_directory_all(opts.raw_dir); err != nil {
+			return {}, append_warning(warnings, fmt.aprintf("creating raw dir %s: %v", opts.raw_dir, err))
+		}
+	}
+
+	archive_enabled := len(opts.archive_root) > 0
+	arc: archive.Archive
+	lock: archive.Archive_Lock
+	if archive_enabled {
+		init_err: string
+		arc, init_err = archive.archive_init(opts.archive_root, opts.archive_max_bytes, opts.archive_min_free_bytes)
+		if len(init_err) > 0 {
+			return {}, append_warning(warnings, init_err)
+		}
+		lock_err: string
+		lock, lock_err = archive.archive_lock(arc)
+		if len(lock_err) > 0 {
+			archive.archive_destroy(&arc)
+			return {}, append_warning(warnings, lock_err)
+		}
+	}
+	// These must be function-scope defers: registering them inside the if
+	// block would run them before the ingest loop.
+	defer {
+		if archive_enabled {
+			archive.archive_unlock(&lock)
+			archive.archive_destroy(&arc)
 		}
 	}
 
 	stats := Stats{listed = len(messages)}
+	log_id, log_err := store.store_sync_log_start(st, account_id, time.to_unix_seconds(time.now()))
+	if len(log_err) > 0 {
+		warnings = append_warning(warnings, log_err)
+	}
+	defer {
+		if log_id > 0 {
+			if lerr := store.store_sync_log_finish(st, log_id, stats.listed, stats.inserted, stats.archived, stats.pruned, warnings); len(lerr) > 0 {
+				delete(lerr)
+			}
+		}
+	}
+
 	for m in messages {
-		outcome, warning := ingest_one(st, account_id, raw_dir, m)
+		outcome, archived, warning := ingest_one(st, account_id, opts, arc, archive_enabled, m)
 		if len(warning) > 0 {
 			warnings = append_warning(warnings, warning)
 		}
@@ -53,6 +103,15 @@ ingest_maildir :: proc(st: ^store.Store, account_id: i64, maildir_root, raw_dir:
 		case .Inserted: stats.inserted += 1
 		case .Duplicate: stats.duplicates += 1
 		case .Failed: stats.failed += 1
+		}
+		if archived do stats.archived += 1
+	}
+
+	if archive_enabled {
+		prune_stats, prune_err := archive.archive_prune(arc)
+		stats.pruned = prune_stats.pruned
+		if len(prune_err) > 0 {
+			warnings = append_warning(warnings, prune_err)
 		}
 	}
 	return stats, warnings
@@ -63,32 +122,50 @@ ingest_maildir :: proc(st: ^store.Store, account_id: i64, maildir_root, raw_dir:
 ingest_one :: proc(
 	st: ^store.Store,
 	account_id: i64,
-	raw_dir: string,
+	opts: Ingest_Options,
+	arc: archive.Archive,
+	archive_enabled: bool,
 	m: maildir.Maildir_Message,
-) -> (outcome: Ingest_Outcome, warning: string) {
-	known, kerr := store.store_sync_file_known(st, account_id, m.path, m.sha256)
-	if len(kerr) > 0 do return .Failed, kerr
-	if known do return .Duplicate, ""
+) -> (outcome: Ingest_Outcome, archived: bool, warning: string) {
+	sync_row, known, serr := store.store_sync_file_get(st, account_id, m.path)
+	if len(serr) > 0 do return .Failed, false, serr
+	if known {
+		defer store.sync_file_row_destroy(&sync_row)
+		if len(sync_row.state) > 0 && sync_row.state == "archived" {
+			// Duplicate delivery after acknowledgement. The archive already has
+			// the bytes; clear the duplicate from the inbox.
+			if remove_err := os.remove(m.path); remove_err != nil {
+				return .Failed, false, fmt.aprintf("removing duplicate %s: %v", m.path, remove_err)
+			}
+			return .Duplicate, false, ""
+		}
+		// Commit succeeded but the archive move did not. Retry it now.
+		if archive_enabled {
+			ok, warning := archive_and_remove(st, account_id, arc, m.path, m.sha256)
+			return .Duplicate, ok, warning
+		}
+		return .Duplicate, false, ""
+	}
 
 	raw, read_err := os.read_entire_file(m.path, context.allocator)
 	if read_err != nil {
-		return .Failed, fmt.aprintf("reading %s: %v", m.path, read_err)
+		return .Failed, false, fmt.aprintf("reading %s: %v", m.path, read_err)
 	}
 	defer delete(raw)
 
 	parsed := mime.parse(string(raw))
 	defer mime.mime_message_destroy(&parsed)
 
-	raw_path := fmt.tprintf("%s/%s.eml", raw_dir, m.sha256)
+	raw_path := fmt.tprintf("%s/%s.eml", opts.raw_dir, m.sha256)
 	if !os.exists(raw_path) {
 		if err := os.write_entire_file(raw_path, raw); err != nil {
-			return .Failed, fmt.aprintf("writing %s: %v", raw_path, err)
+			return .Failed, false, fmt.aprintf("writing %s: %v", raw_path, err)
 		}
 	}
 
 	unread := m.folder == "new"
 	thread_id, terr := store.store_upsert_thread(st, account_id, parsed.subject, m.mtime, unread)
-	if len(terr) > 0 do return .Failed, terr
+	if len(terr) > 0 do return .Failed, false, terr
 
 	from_json := address_json(parsed.from)
 	to_json := address_json(parsed.to)
@@ -117,12 +194,39 @@ ingest_one :: proc(
 	delete(to_json)
 	delete(cc_json)
 	delete(snippet)
-	if len(ierr) > 0 do return .Failed, ierr
-	if !inserted do return .Duplicate, ""
+	if len(ierr) > 0 do return .Failed, false, ierr
+	if !inserted do return .Duplicate, false, ""
 	if lerr := store.store_record_sync_file(st, account_id, msg_id, m.path, m.filename, m.size, m.mtime, m.sha256); len(lerr) > 0 {
-		return .Failed, lerr
+		return .Failed, false, lerr
 	}
-	return .Inserted, ""
+
+	if archive_enabled {
+		ok, warning := archive_and_remove(st, account_id, arc, m.path, m.sha256)
+		return .Inserted, ok, warning
+	}
+	return .Inserted, false, ""
+}
+
+archive_and_remove :: proc(
+	st: ^store.Store,
+	account_id: i64,
+	arc: archive.Archive,
+	source_path, sha256: string,
+) -> (archived: bool, warning: string) {
+	file, put_err := archive.archive_put(arc, source_path, sha256)
+	defer archive.archive_file_destroy(&file)
+	if len(put_err) > 0 do return false, put_err
+
+	archived_at := time.to_unix_seconds(time.now())
+	if merr := store.store_mark_sync_archived(st, account_id, source_path, file.path, archived_at); len(merr) > 0 {
+		return false, merr
+	}
+	if rm_err := os.remove(source_path); rm_err != nil {
+		// The archive is durable; leave state archived so the next pass can
+		// retry the inbox cleanup without re-inserting or re-archiving.
+		return true, fmt.aprintf("archived %s but could not remove inbox copy: %v", source_path, rm_err)
+	}
+	return true, ""
 }
 
 address_json :: proc(raw: string) -> string {
@@ -166,7 +270,6 @@ make_snippet :: proc(body: string) -> string {
 	return strings.to_string(b)
 }
 
-// append_warning takes ownership of message and frees it.
 append_warning :: proc(existing, message: string) -> string {
 	if len(existing) == 0 {
 		out := strings.clone(message)

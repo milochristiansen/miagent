@@ -40,9 +40,9 @@ MCP_BRIDGE := $(BUILD)/miagent-mcp
 MCP_HOST := $(BUILD)/miagent-mcp-host
 CLI := $(BUILD)/miagent
 MIMAIL := $(BUILD)/mimail
-MIMAIL_SHIMS := $(BUILD)/sqlite.o
+MIMAIL_SHIMS := $(BUILD)/sqlite.o $(BUILD)/mimail_archive.o
 MIMAIL_LIB := $(BUILD)/libmimail.a
-MIMAIL_LDFLAGS := $(LDFLAGS) -lsqlite3
+MIMAIL_LDFLAGS := $(LDFLAGS) -lsqlite3 -lzstd
 CODE_RUNTIME_DIR := code-runtime
 CODE_RUNTIME_LIB := $(CODE_RUNTIME_DIR)/lib/libps_runtime.a
 CODE_RUNTIME_SRC := $(wildcard $(CODE_RUNTIME_DIR)/src/*.rs) $(CODE_RUNTIME_DIR)/Cargo.toml $(CODE_RUNTIME_DIR)/Cargo.lock $(CODE_RUNTIME_DIR)/rust-toolchain.toml
@@ -92,6 +92,9 @@ mimail: $(MIMAIL)
 cli: $(CLI)
 
 $(BUILD)/sqlite.o: mimail/sqlite.c | $(BUILD)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(BUILD)/mimail_archive.o: mimail/archive.c | $(BUILD)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(MIMAIL_LIB): $(MIMAIL_SHIMS) | $(BUILD)
@@ -156,7 +159,8 @@ test: all test-install $(CODE_RUNTIME_LIB) $(MIMAIL_LIB)
 	$(ODIN) test mimail/store -extra-linker-flags:"-lsqlite3"
 	$(ODIN) test mimail/maildir
 	$(ODIN) test mimail/mime
-	$(ODIN) test mimail/ingest -extra-linker-flags:"-lsqlite3"
+	$(ODIN) test mimail/ingest -extra-linker-flags:"-lsqlite3 -lzstd"
+	$(ODIN) test mimail/archive -extra-linker-flags:"-lzstd"
 	$(ODIN) test src/termark
 	$(ODIN) test src/harness -extra-linker-flags:"-lcurl -lz"
 	$(ODIN) test src -extra-linker-flags:"$(LDFLAGS)"

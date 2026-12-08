@@ -5,10 +5,15 @@ package store
 
 import "core:fmt"
 import "core:strings"
+import "core:time"
 
 Store :: struct {
 	db:   Db,
 	path: string,
+}
+
+time_to_now :: proc() -> i64 {
+	return time.to_unix_seconds(time.now())
 }
 
 Account_Input :: struct {
@@ -57,6 +62,23 @@ Message_Row :: struct {
 	snippet:     string,
 	body_text:   string,
 	is_read:     bool,
+}
+
+Account_Row :: struct {
+	id:                     i64,
+	address:                string,
+	display_name:           string,
+	inbox_path:             string,
+	archive_path:           string,
+	archive_max_bytes:      i64,
+	archive_min_free_bytes: i64,
+}
+
+Sync_File_Row :: struct {
+	message_id:    i64,
+	state:         string,
+	archived_at:   i64,
+	archived_path: string,
 }
 
 store_open :: proc(path: string) -> (store: Store, err: string) {
@@ -374,6 +396,90 @@ store_record_sync_file :: proc(store: ^Store, account_id, message_id: i64, serve
 	return ""
 }
 
+store_sync_log_start :: proc(store: ^Store, account_id: i64, started_at: i64) -> (id: i64, err: string) {
+	stmt, prep_err := stmt_prepare(store.db, `INSERT INTO sync_log(account_id, started_at) VALUES (?, ?)`)
+	if len(prep_err) > 0 do return 0, prep_err
+	defer stmt_finalize(&stmt)
+	stmt_bind_i64(stmt, 1, account_id)
+	stmt_bind_i64(stmt, 2, started_at)
+	if rc := stmt_step(stmt); rc != SQLITE_DONE do return 0, db_errmsg(store.db)
+	return db_last_insert_rowid(store.db), ""
+}
+
+store_sync_log_finish :: proc(store: ^Store, id: i64, listed, fetched, archived, pruned: int, error_text: string) -> string {
+	stmt, err := stmt_prepare(store.db, `
+		UPDATE sync_log SET
+			finished_at = ?, listed = ?, fetched = ?, archived = ?, pruned = ?, error = ?
+		WHERE id = ?`)
+	if len(err) > 0 do return err
+	defer stmt_finalize(&stmt)
+	stmt_bind_i64(stmt, 1, time_to_now())
+	stmt_bind_i64(stmt, 2, i64(listed))
+	stmt_bind_i64(stmt, 3, i64(fetched))
+	stmt_bind_i64(stmt, 4, i64(archived))
+	stmt_bind_i64(stmt, 5, i64(pruned))
+	stmt_bind_text(stmt, 6, error_text)
+	stmt_bind_i64(stmt, 7, id)
+	if rc := stmt_step(stmt); rc != SQLITE_DONE do return db_errmsg(store.db)
+	return ""
+}
+
+store_get_account :: proc(store: ^Store, id: i64) -> (row: Account_Row, found: bool, err: string) {
+	stmt, prep_err := stmt_prepare(store.db, `
+		SELECT id, address, display_name, inbox_path, archive_path,
+		       archive_max_bytes, archive_min_free_bytes
+		FROM accounts WHERE id = ?`)
+	if len(prep_err) > 0 do return {}, false, prep_err
+	defer stmt_finalize(&stmt)
+	stmt_bind_i64(stmt, 1, id)
+	rc := stmt_step(stmt)
+	if rc == SQLITE_DONE do return {}, false, ""
+	if rc != SQLITE_ROW do return {}, false, db_errmsg(store.db)
+	return Account_Row{
+		id = stmt_column_i64(stmt, 0),
+		address = stmt_column_text(stmt, 1),
+		display_name = stmt_column_text(stmt, 2),
+		inbox_path = stmt_column_text(stmt, 3),
+		archive_path = stmt_column_text(stmt, 4),
+		archive_max_bytes = stmt_column_i64(stmt, 5),
+		archive_min_free_bytes = stmt_column_i64(stmt, 6),
+	}, true, ""
+}
+
+store_sync_file_get :: proc(store: ^Store, account_id: i64, server_path: string) -> (row: Sync_File_Row, found: bool, err: string) {
+	stmt, prep_err := stmt_prepare(store.db, `
+		SELECT message_id, state, archived_at, archived_path
+		FROM sync_files WHERE account_id = ? AND server_path = ? LIMIT 1`)
+	if len(prep_err) > 0 do return {}, false, prep_err
+	defer stmt_finalize(&stmt)
+	stmt_bind_i64(stmt, 1, account_id)
+	stmt_bind_text(stmt, 2, server_path)
+	rc := stmt_step(stmt)
+	if rc == SQLITE_DONE do return {}, false, ""
+	if rc != SQLITE_ROW do return {}, false, db_errmsg(store.db)
+	return Sync_File_Row{
+		message_id = stmt_column_i64(stmt, 0),
+		state = stmt_column_text(stmt, 1),
+		archived_at = stmt_column_i64(stmt, 2),
+		archived_path = stmt_column_text(stmt, 3),
+	}, true, ""
+}
+
+store_mark_sync_archived :: proc(store: ^Store, account_id: i64, server_path, archived_path: string, archived_at: i64) -> string {
+	stmt, err := stmt_prepare(store.db, `
+		UPDATE sync_files
+		SET state = 'archived', archived_at = ?, archived_path = ?
+		WHERE account_id = ? AND server_path = ?`)
+	if len(err) > 0 do return err
+	defer stmt_finalize(&stmt)
+	stmt_bind_i64(stmt, 1, archived_at)
+	stmt_bind_text(stmt, 2, archived_path)
+	stmt_bind_i64(stmt, 3, account_id)
+	stmt_bind_text(stmt, 4, server_path)
+	if rc := stmt_step(stmt); rc != SQLITE_DONE do return db_errmsg(store.db)
+	return ""
+}
+
 message_row_destroy :: proc(row: ^Message_Row) {
 	delete(row.subject)
 	delete(row.from_json)
@@ -386,4 +492,18 @@ message_rows_destroy :: proc(rows: ^[]Message_Row) {
 	for &row in rows^ do message_row_destroy(&row)
 	delete(rows^)
 	rows^ = nil
+}
+
+account_row_destroy :: proc(row: ^Account_Row) {
+	delete(row.address)
+	delete(row.display_name)
+	delete(row.inbox_path)
+	delete(row.archive_path)
+	row^ = {}
+}
+
+sync_file_row_destroy :: proc(row: ^Sync_File_Row) {
+	delete(row.state)
+	delete(row.archived_path)
+	row^ = {}
 }
