@@ -15,6 +15,7 @@ import markdown "../shared/markdown"
 import ui "../shared/ui"
 import ingest "./ingest"
 import rules "./rules"
+import notify "./notify"
 import quickrule "./quickrule"
 import store "./store"
 
@@ -120,18 +121,25 @@ CI: green. Approvals: 2.
 	},
 }
 
+Quick_Condition :: struct {
+	field_index: int,
+	op_index:    int,
+	value:       [192]u8,
+}
+
 Quick_Editor :: struct {
-	open:          bool,
-	name:          [96]u8,
-	value:         [192]u8,
-	labels:        [128]u8,
-	field_index:   int,
-	op_index:      int,
+	open:           bool,
+	name:           [96]u8,
+	labels:         [128]u8,
+	conditions:     [dynamic]Quick_Condition,
+	match_all:      bool,
 	priority_index: int,
-	archive:       bool,
-	notify:        bool,
-	test_summary:  string,
-	error:         string,
+	archive:        bool,
+	notify:         bool,
+	tested:         bool,
+	test_errors:    int,
+	test_summary:   string,
+	error:          string,
 }
 
 QUICK_FIELDS := [?]string{
@@ -153,48 +161,60 @@ quick_buf_string :: proc(buf: []u8) -> string {
 	return string(buf)
 }
 
+quick_condition_default :: proc() -> Quick_Condition {
+	c := Quick_Condition{field_index = 0, op_index = 0}
+	quick_buf_set(c.value[:], "uptime.dev")
+	return c
+}
+
 quick_editor_reset :: proc(q: ^Quick_Editor) {
 	delete(q.test_summary)
 	delete(q.error)
+	delete(q.conditions)
 	q.test_summary = ""
 	q.error = ""
 	q.open = true
 	q.name = {}
-	q.value = {}
 	q.labels = {}
-	q.field_index = 0
-	q.op_index = 0
+	q.conditions = make([dynamic]Quick_Condition, 0, 4)
+	append(&q.conditions, quick_condition_default())
+	q.match_all = true
 	q.priority_index = 1
 	q.archive = true
 	q.notify = true
+	q.tested = false
+	q.test_errors = 0
 	quick_buf_set(q.name[:], "Deploy alerts")
-	quick_buf_set(q.value[:], "uptime.dev")
 	quick_buf_set(q.labels[:], "ops")
 }
 
 quick_editor_destroy :: proc(q: ^Quick_Editor) {
 	delete(q.test_summary)
 	delete(q.error)
+	delete(q.conditions)
 	q^ = {}
 }
 
 quick_build_definition :: proc(q: ^Quick_Editor) -> (definition: string, err: string) {
 	name := quick_buf_string(q.name[:])
 	if len(strings.trim_space(name)) == 0 do return "", "name is required"
-	field := QUICK_FIELDS[q.field_index]
-	op := QUICK_OPS[q.op_index]
-	cond := make(json.Object)
-	obj_set_json(&cond, "field", json.String(strings.clone(field)))
-	obj_set_json(&cond, "op", json.String(strings.clone(op)))
-	if op != "is_null" && op != "exists" {
-		value := quick_buf_string(q.value[:])
-		if len(strings.trim_space(value)) == 0 do return "", "value is required for this operator"
-		obj_set_json(&cond, "value", json.String(strings.clone(value)))
+	if len(q.conditions) == 0 do return "", "at least one condition is required"
+	conditions := make(json.Array, 0, len(q.conditions))
+	for &c in q.conditions {
+		field := QUICK_FIELDS[c.field_index]
+		op := QUICK_OPS[c.op_index]
+		cond := make(json.Object)
+		obj_set_json(&cond, "field", json.String(strings.clone(field)))
+		obj_set_json(&cond, "op", json.String(strings.clone(op)))
+		if op != "is_null" && op != "exists" {
+			value := quick_buf_string(c.value[:])
+			if len(strings.trim_space(value)) == 0 do return "", fmt.tprintf("value is required for %s", field)
+			obj_set_json(&cond, "value", json.String(strings.clone(value)))
+		}
+		append(&conditions, cond)
 	}
-	all := make(json.Array, 0, 1)
-	append(&all, cond)
 	when_obj := make(json.Object)
-	obj_set_json(&when_obj, "all", all)
+	obj_set_json(&when_obj, q.match_all ? "all" : "any", conditions)
 
 	then_obj := make(json.Object)
 	obj_set_json(&then_obj, "priority", json.String(strings.clone(QUICK_PRIORITIES[q.priority_index])))
@@ -255,7 +275,9 @@ quick_editor_test :: proc(app: ^Mimail_App) {
 	}
 	delete(q.test_summary)
 	q.test_summary = strings.clone(report.summary)
-	if len(report.first_error) > 0 {
+	q.tested = true
+	q.test_errors = report.errors
+	if report.errors > 0 && len(report.first_error) > 0 {
 		delete(q.error)
 		q.error = strings.clone(report.first_error)
 	}
@@ -264,6 +286,11 @@ quick_editor_test :: proc(app: ^Mimail_App) {
 
 quick_editor_save :: proc(app: ^Mimail_App) {
 	q := &app.quick
+	if !q.tested || q.test_errors > 0 {
+		delete(q.error)
+		q.error = strings.clone("Run a passing test before saving.")
+		return
+	}
 	definition, err := quick_build_definition(q)
 	if len(err) > 0 {
 		delete(q.error)
@@ -855,7 +882,9 @@ draw_quick_editor :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 	f := app.f
 	x0 := RAIL_W
 	w := app.width - x0
-	card := ui.rect(x0 + (w - 560) * 0.5, 64, 560, 474)
+	cond_count := len(q.conditions)
+	card_h := max(f32(420), 300 + f32(cond_count) * 38)
+	card := ui.rect(x0 + (w - 600) * 0.5, 50, 600, card_h)
 	ui.panel(list, card, th.bg_panel, 10, th.border, 1)
 	ui.text_font(list, f.ui, 18, card.x + 20, card.y + 16, th.fg, "New quick rule")
 	ui.text_font(list, f.ui, 11, card.x + 20, card.y + 40, th.fg_faint,
@@ -866,21 +895,44 @@ draw_quick_editor :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 	y := card.y + 66
 	ui.text_font(list, f.ui, 12, card.x + 20, y + 5, th.fg_dim, "Name")
 	quick_input("##qr-name", q.name[:], row_x, y, row_w)
+	y += 40
+
+	match_label := q.match_all ? "Match: all" : "Match: any"
+	if ui.button(list, ui.zstr("##qr-match"), ui.rect(card.x + 20, y, 110, 26), match_label, f.ui, 11,
+		th.fg, th.bg_raised, th.bg_hover, th.bg_active, 5, th.border_soft) {
+		q.match_all = !q.match_all
+	}
+	if ui.button(list, ui.zstr("##qr-add-condition"), ui.rect(card.x + 140, y, 140, 26), "Add condition", f.ui, 11,
+		th.fg, th.bg_raised, th.bg_hover, th.bg_active, 5, th.border_soft) {
+		if len(q.conditions) < 6 do append(&q.conditions, quick_condition_default())
+	}
+	ui.text_font(list, f.ui, TINY_PX, card.x + 294, y + 7, th.fg_faint,
+		fmt.tprintf("%d condition%s", len(q.conditions), len(q.conditions) == 1 ? "" : "s"))
 	y += 38
-	ui.text_font(list, f.ui, 12, card.x + 20, y + 5, th.fg_dim, "Field")
-	quick_cycle(list, "##qr-field", row_x, y, row_w, QUICK_FIELDS[:], &q.field_index, f.ui, th)
-	y += 38
-	ui.text_font(list, f.ui, 12, card.x + 20, y + 5, th.fg_dim, "Operator")
-	quick_cycle(list, "##qr-op", row_x, y, 180, QUICK_OPS[:], &q.op_index, f.ui, th)
-	y += 38
-	ui.text_font(list, f.ui, 12, card.x + 20, y + 5, th.fg_dim, "Value")
-	quick_input("##qr-value", q.value[:], row_x, y, row_w)
-	y += 38
+
+	remove_index := -1
+	for &c, i in q.conditions {
+		field_w := f32(140)
+		op_w := f32(120)
+		value_w := card.w - 20 - 20 - field_w - 6 - op_w - 6 - 36
+		quick_cycle(list, fmt.tprintf("##qr-field-%d", i), card.x + 20, y, field_w, QUICK_FIELDS[:], &c.field_index, f.ui, th)
+		quick_cycle(list, fmt.tprintf("##qr-op-%d", i), card.x + 20 + field_w + 6, y, op_w, QUICK_OPS[:], &c.op_index, f.ui, th)
+		quick_input(fmt.tprintf("##qr-value-%d", i), c.value[:], card.x + 20 + field_w + 6 + op_w + 6, y, value_w)
+		if ui.button(list, ui.zstr(fmt.tprintf("##qr-remove-%d", i)), ui.rect(card.x + card.w - 50, y, 30, 26), "x", f.ui, 11,
+			th.red, th.bg_raised, th.bg_hover, th.bg_active, 5, th.border_soft) {
+			remove_index = i
+		}
+		y += 38
+	}
+	if remove_index >= 0 {
+		ordered_remove(&q.conditions, remove_index)
+	}
+
 	ui.text_font(list, f.ui, 12, card.x + 20, y + 5, th.fg_dim, "Priority")
-	quick_cycle(list, "##qr-priority", row_x, y, 180, QUICK_PRIORITIES[:], &q.priority_index, f.ui, th)
-	y += 38
+	quick_cycle(list, "##qr-priority", card.x + 140, y, 150, QUICK_PRIORITIES[:], &q.priority_index, f.ui, th)
+	y += 40
 	ui.text_font(list, f.ui, 12, card.x + 20, y + 5, th.fg_dim, "Labels")
-	quick_input("##qr-labels", q.labels[:], row_x, y, row_w)
+	quick_input("##qr-labels", q.labels[:], card.x + 140, y, card.w - 160)
 	y += 42
 	quick_toggle(list, "##qr-archive", card.x + 20, y, &q.archive, "Archive", f.ui, th)
 	quick_toggle(list, "##qr-notify", card.x + 130, y, &q.notify, "Notify", f.ui, th)
@@ -958,7 +1010,8 @@ draw_rules :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 			rule.enabled ? th.green : th.fg_faint, rule.enabled ? "on" : "off")
 		ui.text_elided(list, f.mono, 10.5, row.x + 14, row.y + 38, row.w - 100, th.fg_dim, source_excerpt(rule.source))
 		ui.text_font(list, f.ui, TINY_PX, row.x + 14, row.y + 58, th.fg_faint,
-			fmt.tprintf("%s · v%d · %s", rule.author, rule.version, rule.trigger))
+			fmt.tprintf("%s · v%d · %s · runs %d · hits %d · err %d",
+				rule.author, rule.version, rule.trigger, rule.runs, rule.matches, rule.errors))
 
 		toggle := ui.rect(row.x + row.w - 82, row.y + 36, 68, 24)
 		if ui.button(list, ui.zstr(fmt.tprintf("##rule-toggle-%d", i)), toggle,
@@ -999,6 +1052,9 @@ draw_rules :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 	}
 	if len(rule.test_summary) > 0 {
 		ui.text_font(list, f.ui, SMALL_PX, dx, 80, th.fg_dim, rule.test_summary)
+	}
+	if len(rule.last_run_error) > 0 {
+		ui.text_font(list, f.ui, TINY_PX, dx, 96, th.red, rule.last_run_error)
 	}
 	ui.rule(list, dx, dx + dw, 104, th.border_soft)
 
@@ -1198,10 +1254,30 @@ main :: proc() {
 								archive_max_bytes = account_row.archive_max_bytes,
 								archive_min_free_bytes = account_row.archive_min_free_bytes,
 							}
+							before_unread, before_err := store.store_unread_notification_count(&app.db)
+							if len(before_err) > 0 do delete(before_err)
 							stats, warnings := ingest.ingest_maildir(&app.db, account, opts)
 							fmt.printf("mimail ingest: %d listed, %d inserted, %d duplicates, %d archived, %d pruned, %d rules (%d matched, %d notified), %d failed\n",
 								stats.listed, stats.inserted, stats.duplicates, stats.archived, stats.pruned, stats.rules_run,
 								stats.rules_matched, stats.notifications, stats.failed)
+							after_unread, after_err := store.store_unread_notification_count(&app.db)
+							if len(after_err) > 0 {
+								delete(after_err)
+							} else if after_unread > before_unread {
+								notes, nerr := store.store_list_unread_notifications(&app.db, 1)
+								if len(nerr) > 0 {
+									delete(nerr)
+								} else if len(notes) > 0 {
+									cfg := notify.config_from_env()
+									sent, nsend_err := notify.send(notes[0].title, notes[0].body, cfg)
+									if sent do fmt.printf("mimail system notification sent\n")
+									if len(nsend_err) > 0 {
+										fmt.eprintln("mimail system notification:", nsend_err)
+										delete(nsend_err)
+									}
+								}
+								store.notification_rows_destroy(&notes)
+							}
 							if len(warnings) > 0 {
 								fmt.eprintln("mimail ingest warnings:", warnings)
 								delete(warnings)

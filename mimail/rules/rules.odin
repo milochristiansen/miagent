@@ -274,6 +274,12 @@ run_rule :: proc(st: ^store.Store, rule: store.Rule_Row, account_id, message_id:
 		undo_token = undo_token,
 		content_sha256 = "",
 	})
+
+	if !dry_run {
+		stat, stat_err := store.store_rule_stat_record(st, rule.id, run.matched, run.error, time.to_unix_seconds(time.now()))
+		if len(stat_err) > 0 && len(run.error) == 0 do run.error = stat_err
+		store.rule_stats_row_destroy(&stat)
+	}
 	return run, ""
 }
 

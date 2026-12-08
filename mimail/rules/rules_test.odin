@@ -208,3 +208,33 @@ return null;`,
 	defer store.agent_event_rows_destroy(&events)
 	testing.expect_value(t, len(events), 0)
 }
+
+@(test)
+test_rule_auto_disables_after_repeated_errors :: proc(t: ^testing.T) {
+	st, account, message, ok := fixture(t)
+	if !ok do return
+	defer store.store_close(&st)
+
+	rule := store.Rule_Row{
+		id = "bad", name = "Bad rule", engine = "program", trigger = "ingest",
+		authority = "floor", source = `return {;`, sort_order = 10, author = "user", enabled = true,
+	}
+	testing.expect_value(t, store.store_upsert_rule(&st, rule), "")
+
+	for _ in 0 ..< 3 {
+		run, err := run_rule(&st, rule, account, message)
+		testing.expectf(t, len(err) == 0, "run setup error: %s", err)
+		testing.expect(t, len(run.error) > 0)
+		rule_run_destroy(&run)
+	}
+
+	rules, rerr := store.store_list_all_rules(&st)
+	defer store.rule_rows_destroy(&rules)
+	testing.expect_value(t, rerr, "")
+	if !testing.expect_value(t, len(rules), 1) do return
+	testing.expect(t, !rules[0].enabled)
+	testing.expect_value(t, rules[0].runs, 3)
+	testing.expect_value(t, rules[0].errors, 3)
+	testing.expect_value(t, rules[0].consecutive_errors, 3)
+	testing.expect(t, strings.contains(rules[0].last_run_error, "SyntaxError"))
+}

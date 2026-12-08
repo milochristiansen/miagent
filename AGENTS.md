@@ -15,28 +15,37 @@ Submit one prompt immediately at launch (handy with a local mock endpoint):
 MIAGENT_PROMPT='summarize this project' ./build/miagent-desktop
 ```
 
-Render the MiMail skeleton to a PPM and exit:
+Render MiMail to a PPM and exit:
 
 ```sh
 MIMAIL_DATA_DIR=/tmp/mimail-data MIMAIL_MAILDIR=/path/to/Maildir \
   MIMAIL_SCREENSHOT=/tmp/mimail.ppm ./build/mimail
+magick /tmp/mimail.ppm /tmp/mimail.png
+```
 
 Open MiMail with the priority "Why?" card expanded (dev aid):
+
 ```sh
 MIMAIL_DATA_DIR=/tmp/mimail-data MIMAIL_WHY=1 ./build/mimail
 ```
 
 Open the quick-rule editor at launch:
+
 ```sh
 MIMAIL_DATA_DIR=/tmp/mimail-data MIMAIL_QUICK=1 ./build/mimail
+```
+
+Disable system notifications or set quiet hours:
+
+```sh
+MIMAIL_SYSTEM_NOTIFY=0 ./build/mimail
+MIMAIL_QUIET_START=22:00 MIMAIL_QUIET_END=07:00 ./build/mimail
 ```
 
 Open MiMail on a specific view (`daily`, `mail`, `agent`, `rules`, `activity`):
 
 ```sh
 MIMAIL_DATA_DIR=/tmp/mimail-data MIMAIL_VIEW=rules ./build/mimail
-```
-magick /tmp/mimail.ppm /tmp/mimail.png
 ```
 
 Open one shell drawer at launch (handy with `MIAGENT_SCREENSHOT`):
@@ -178,6 +187,7 @@ mimail/           MiMail mail frontend (M1 shell) + planning handoff
   mailhost/       package `mailhost`: JSON mail.* host bridge + in-memory batch undo
   rules/          package `rules`: stored-program input/output, dry-run tests, execution, audit, undo
   quickrule/      package `quickrule`: JSON condition/action vocabulary -> psychoscript
+  notify/         package `notify`: notify-send bridge + quiet-hours policy
   PLAN.md         product/technical plan
   DECISIONS.md    decision log
   MIGRATION.md    target layout and phased move checklist

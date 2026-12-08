@@ -104,3 +104,18 @@ test_to_any_condition :: proc(t: ^testing.T) {
 	testing.expect_value(t, err, "")
 	testing.expect(t, strings.contains(source, ".some("))
 }
+
+@(test)
+test_nested_any_and_not :: proc(t: ^testing.T) {
+	source, err := compile(`{
+		"when": {"any": [
+			{"field": "from.domain", "op": "is", "value": "uptime.dev"},
+			{"not": {"field": "subject", "op": "contains", "value": "routine"}}
+		]},
+		"then": {"priority": "normal"}
+	}`, "Nested")
+	defer delete(source)
+	testing.expect_value(t, err, "")
+	testing.expect(t, strings.contains(source, "||"))
+	testing.expect(t, strings.contains(source, "!("))
+}

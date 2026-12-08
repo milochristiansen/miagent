@@ -270,3 +270,17 @@ CREATE INDEX IF NOT EXISTS notifications_unread ON notifications(read, at DESC);
 
 PRAGMA user_version = 2;
 `
+
+// V3 tracks per-rule run statistics and auto-disable state.
+SCHEMA_V3 :: `
+CREATE TABLE IF NOT EXISTS rule_stats (
+  rule_id            TEXT PRIMARY KEY,
+  runs               INTEGER NOT NULL DEFAULT 0,
+  matches            INTEGER NOT NULL DEFAULT 0,
+  errors             INTEGER NOT NULL DEFAULT 0,
+  consecutive_errors INTEGER NOT NULL DEFAULT 0,
+  last_run_at        INTEGER,
+  last_error         TEXT
+);
+PRAGMA user_version = 3;
+`

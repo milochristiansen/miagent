@@ -97,6 +97,10 @@ store_open :: proc(path: string) -> (store: Store, err: string) {
 		store_close(&store)
 		return {}, fmt.aprintf("applying schema v2: %s", e)
 	}
+	if e := db_exec(store.db, SCHEMA_V3); len(e) > 0 {
+		store_close(&store)
+		return {}, fmt.aprintf("applying schema v3: %s", e)
+	}
 	return store, ""
 }
 
@@ -770,6 +774,12 @@ Rule_Row :: struct {
 	last_error:   string,
 	created_at:   i64,
 	updated_at:   i64,
+	runs:         int,
+	matches:      int,
+	errors:       int,
+	consecutive_errors: int,
+	last_run_at:  i64,
+	last_run_error: string,
 }
 
 rule_row_destroy :: proc(r: ^Rule_Row) {
@@ -785,6 +795,7 @@ rule_row_destroy :: proc(r: ^Rule_Row) {
 	delete(r.author)
 	delete(r.test_summary)
 	delete(r.last_error)
+	delete(r.last_run_error)
 	r^ = {}
 }
 
@@ -837,12 +848,15 @@ store_upsert_rule :: proc(store: ^Store, r: Rule_Row) -> string {
 
 store_list_ingest_rules :: proc(store: ^Store) -> (rules: []Rule_Row, err: string) {
 	stmt, prep_err := stmt_prepare(store.db, `
-		SELECT id, name, engine, trigger, runtime, capabilities, enabled, sort_order,
-		       authority, definition, source, version, author, test_summary, last_error,
-		       created_at, updated_at
-		FROM rules
-		WHERE enabled = 1 AND trigger = 'ingest'
-		ORDER BY sort_order, id`)
+		SELECT r.id, r.name, r.engine, r.trigger, r.runtime, r.capabilities, r.enabled, r.sort_order,
+		       r.authority, r.definition, r.source, r.version, r.author, r.test_summary, r.last_error,
+		       r.created_at, r.updated_at,
+		       COALESCE(s.runs, 0), COALESCE(s.matches, 0), COALESCE(s.errors, 0),
+		       COALESCE(s.consecutive_errors, 0), COALESCE(s.last_run_at, 0), s.last_error
+		FROM rules r
+		LEFT JOIN rule_stats s ON s.rule_id = r.id
+		WHERE r.enabled = 1 AND r.trigger = 'ingest'
+		ORDER BY r.sort_order, r.id`)
 	if len(prep_err) > 0 do return nil, prep_err
 	defer stmt_finalize(&stmt)
 	out := make([dynamic]Rule_Row, 0, 8)
@@ -868,6 +882,12 @@ store_list_ingest_rules :: proc(store: ^Store) -> (rules: []Rule_Row, err: strin
 			last_error = stmt_column_text(stmt, 14),
 			created_at = stmt_column_i64(stmt, 15),
 			updated_at = stmt_column_i64(stmt, 16),
+			runs = int(stmt_column_i64(stmt, 17)),
+			matches = int(stmt_column_i64(stmt, 18)),
+			errors = int(stmt_column_i64(stmt, 19)),
+			consecutive_errors = int(stmt_column_i64(stmt, 20)),
+			last_run_at = stmt_column_i64(stmt, 21),
+			last_run_error = stmt_column_text(stmt, 22),
 		})
 	}
 	return out[:], ""
@@ -875,11 +895,14 @@ store_list_ingest_rules :: proc(store: ^Store) -> (rules: []Rule_Row, err: strin
 
 store_list_all_rules :: proc(store: ^Store) -> (rules: []Rule_Row, err: string) {
 	stmt, prep_err := stmt_prepare(store.db, `
-		SELECT id, name, engine, trigger, runtime, capabilities, enabled, sort_order,
-		       authority, definition, source, version, author, test_summary, last_error,
-		       created_at, updated_at
-		FROM rules
-		ORDER BY sort_order, id`)
+		SELECT r.id, r.name, r.engine, r.trigger, r.runtime, r.capabilities, r.enabled, r.sort_order,
+		       r.authority, r.definition, r.source, r.version, r.author, r.test_summary, r.last_error,
+		       r.created_at, r.updated_at,
+		       COALESCE(s.runs, 0), COALESCE(s.matches, 0), COALESCE(s.errors, 0),
+		       COALESCE(s.consecutive_errors, 0), COALESCE(s.last_run_at, 0), s.last_error
+		FROM rules r
+		LEFT JOIN rule_stats s ON s.rule_id = r.id
+		ORDER BY r.sort_order, r.id`)
 	if len(prep_err) > 0 do return nil, prep_err
 	defer stmt_finalize(&stmt)
 	out := make([dynamic]Rule_Row, 0, 8)
@@ -905,6 +928,12 @@ store_list_all_rules :: proc(store: ^Store) -> (rules: []Rule_Row, err: string) 
 			last_error = stmt_column_text(stmt, 14),
 			created_at = stmt_column_i64(stmt, 15),
 			updated_at = stmt_column_i64(stmt, 16),
+			runs = int(stmt_column_i64(stmt, 17)),
+			matches = int(stmt_column_i64(stmt, 18)),
+			errors = int(stmt_column_i64(stmt, 19)),
+			consecutive_errors = int(stmt_column_i64(stmt, 20)),
+			last_run_at = stmt_column_i64(stmt, 21),
+			last_run_error = stmt_column_text(stmt, 22),
 		})
 	}
 	return out[:], ""
@@ -1245,4 +1274,81 @@ store_mark_notification_read :: proc(store: ^Store, id: i64) -> string {
 	stmt_bind_i64(stmt, 1, id)
 	if rc := stmt_step(stmt); rc != SQLITE_DONE do return db_errmsg(store.db)
 	return ""
+}
+
+Rule_Stats_Row :: struct {
+	rule_id:            string,
+	runs:               int,
+	matches:            int,
+	errors:             int,
+	consecutive_errors: int,
+	last_run_at:        i64,
+	last_error:         string,
+}
+
+rule_stats_row_destroy :: proc(r: ^Rule_Stats_Row) {
+	delete(r.rule_id)
+	delete(r.last_error)
+	r^ = {}
+}
+
+// store_rule_stat_record increments run/match/error counters and resets the
+// consecutive-error streak on a clean run. Three consecutive errors disables
+// the rule so a bad program cannot keep burning cycles.
+store_rule_stat_record :: proc(store: ^Store, rule_id: string, matched: bool, run_error: string, at: i64) -> (row: Rule_Stats_Row, err: string) {
+	stmt, prep_err := stmt_prepare(store.db, `
+		INSERT INTO rule_stats(rule_id, runs, matches, errors, consecutive_errors, last_run_at, last_error)
+		VALUES (?, 1, ?, ?, ?, ?, ?)
+		ON CONFLICT(rule_id) DO UPDATE SET
+			runs = rule_stats.runs + 1,
+			matches = rule_stats.matches + excluded.matches,
+			errors = rule_stats.errors + excluded.errors,
+			consecutive_errors = CASE WHEN excluded.last_error <> '' THEN rule_stats.consecutive_errors + 1 ELSE 0 END,
+			last_run_at = excluded.last_run_at,
+			last_error = excluded.last_error`)
+	if len(prep_err) > 0 do return {}, prep_err
+	defer stmt_finalize(&stmt)
+	stmt_bind_text(stmt, 1, rule_id)
+	stmt_bind_i64(stmt, 2, matched ? 1 : 0)
+	stmt_bind_i64(stmt, 3, len(run_error) > 0 ? 1 : 0)
+	stmt_bind_i64(stmt, 4, len(run_error) > 0 ? 1 : 0)
+	stmt_bind_i64(stmt, 5, at)
+	stmt_bind_text(stmt, 6, run_error)
+	if rc := stmt_step(stmt); rc != SQLITE_DONE do return {}, db_errmsg(store.db)
+
+	get, gerr := stmt_prepare(store.db, `
+		SELECT rule_id, runs, matches, errors, consecutive_errors, COALESCE(last_run_at, 0), last_error
+		FROM rule_stats WHERE rule_id = ?`)
+	if len(gerr) > 0 do return {}, gerr
+	defer stmt_finalize(&get)
+	stmt_bind_text(get, 1, rule_id)
+	if rc := stmt_step(get); rc != SQLITE_ROW do return {}, db_errmsg(store.db)
+	row = Rule_Stats_Row{
+		rule_id = stmt_column_text(get, 0),
+		runs = int(stmt_column_i64(get, 1)),
+		matches = int(stmt_column_i64(get, 2)),
+		errors = int(stmt_column_i64(get, 3)),
+		consecutive_errors = int(stmt_column_i64(get, 4)),
+		last_run_at = stmt_column_i64(get, 5),
+		last_error = stmt_column_text(get, 6),
+	}
+	if row.consecutive_errors >= 3 {
+		disable, derr := stmt_prepare(store.db, `UPDATE rules SET enabled = 0, last_error = ?, updated_at = ? WHERE id = ?`)
+		if len(derr) > 0 do return row, derr
+		stmt_bind_text(disable, 1, "auto-disabled after 3 consecutive errors")
+		stmt_bind_i64(disable, 2, at)
+		stmt_bind_text(disable, 3, rule_id)
+		rc := stmt_step(disable)
+		stmt_finalize(&disable)
+		if rc != SQLITE_DONE do return row, db_errmsg(store.db)
+	}
+	return row, ""
+}
+
+store_unread_notification_count :: proc(store: ^Store) -> (count: i64, err: string) {
+	stmt, prep_err := stmt_prepare(store.db, `SELECT COUNT(*) FROM notifications WHERE read = 0`)
+	if len(prep_err) > 0 do return 0, prep_err
+	defer stmt_finalize(&stmt)
+	if rc := stmt_step(stmt); rc != SQLITE_ROW do return 0, db_errmsg(store.db)
+	return stmt_column_i64(stmt, 0), ""
 }
