@@ -65,20 +65,18 @@ src/
   projects.odin   per-project harness/view/shell state + projects pane
   sessions.odin   conversation tabs, per-tab harness/view, GUI session names
   details.odin    behind-the-scenes session/config/tools/details page
-  selection.odin  transcript drag-selection state and clipboard copy
   filepicker.odin async portal folder/multi-file picker child process + fallback path entry
   audio.odin      turn-end tone via dlopen'd ALSA + terminal-bell fallback
   gui_config.odin window metrics + known projects in gui.json
   portal.c       XDG Desktop Portal FileChooser D-Bus/GIO shim
   conversation.odin  transcript view state, composer, prompt attachment chips
-  markdown.odin   small Markdown renderer (paragraphs, headings, code, lists, tables, links, images)
-  image.odin      Markdown image cache, worker-thread loading, expanded viewer overlay
   image.c         stb_image decode + libcurl image fetch shims
   stb_image.h     vendored public-domain image decoder
   terminal.odin   PTY <- libghostty-vt <- ImGui draw list; state, input, rendering cache
   terminal_effects.odin  terminal effects (queries, bell, clipboard, focus, reset, compression)
   terminal_selection.odin selection gestures, word/line/block selection, OSC 8 links
-  system.odin     bindings for host integration shims (open URI)
+  image_viewer.odin  App-owned expanded image overlay
+  markdown_compat.odin  package-main aliases for shared markdown/image
   terminal_color.odin  Ghostty RGB -> shared ui.Color
   ui_compat.odin  package-main aliases for the shared ui package (migration bridge)
   ghostty.odin    libghostty-vt bindings (terminal, render state, key + mouse encoders, effects)
@@ -95,15 +93,6 @@ src/
     session_commands.odin  /new, /close, /sessions, /load, /compact, /shake, /desc
     introspect.odin  read-only harness snapshot for the details page
     archive.c     zlib gzip compression/decompression
-shared/
-  config/config.odin  shared MIAGENT_CONFIG_DIR resolution used by harness + theme
-  ui/             package `ui`: theme, terminal palette, draw helpers, ImGui bindings, fonts
-    theme_config.odin  built-in palette/font + theme.json overrides
-    theme.odin      derived UI palette + ImGui style
-    ui.odin         draw-list helpers
-    util.odin       Rect/color/UTF-8/OSC-7 helpers
-    imgui.odin      cimgui bindings
-    fonts.odin      font candidates + load/merge helpers
   cli/
     main.odin     CLI entry point: prompt/command dispatch, signals, event loop
     display.odin  terminal markdown renderers + live tool boxes, raw fallback
@@ -128,6 +117,21 @@ shared/
   mcptool/main.odin  the TGI-shaped MCP bridge binary
   pty.c           forkpty/resize/read/write shim
   bridge.c        ImGuiIO/style/font/varargs bridge
+shared/
+  config/config.odin  shared MIAGENT_CONFIG_DIR resolution used by harness + theme
+  ui/             package `ui`: theme, terminal palette, draw helpers, ImGui bindings, fonts
+    theme_config.odin  built-in palette/font + theme.json overrides
+    theme.odin      derived UI palette + ImGui style
+    ui.odin         draw-list helpers
+    util.odin       Rect/color/UTF-8/OSC-7 helpers
+    imgui.odin      cimgui bindings
+    fonts.odin      font candidates + load/merge helpers
+    selection.odin  transcript drag-selection state and clipboard copy
+    system.odin     open-URI/path + stb_image/libcurl shims
+  markdown/       package `markdown`: Markdown renderer and image cache
+    markdown.odin  paragraphs, headings, code, lists, tables, links, images
+    image.odin     image cache, worker-thread loading, markdown image drawing
+    ui_compat.odin aliases for the shared ui names used by the renderer
 code-runtime/     in-process psychoscript runtime shared with MiMail
   src/lib.rs      Rust staticlib + C ABI (`ps_run`, `ps_abi_version`), limits, host bridge
   include/ps_runtime.h  C ABI header

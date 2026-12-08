@@ -2,7 +2,7 @@
 // handles paragraphs, headings, fenced code, bullets, numbered lists,
 // blockquotes, rules, GFM tables, inline code, **bold**, Markdown links, and
 // bare http(s)/mailto URLs.
-package main
+package markdown
 
 import "core:strings"
 import "core:unicode/utf8"

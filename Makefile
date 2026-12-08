@@ -132,6 +132,7 @@ run: all
 test: all test-install $(CODE_RUNTIME_LIB)
 	$(ODIN) test code-runtime/odin -extra-linker-flags:"-lpthread -ldl -lm"
 	$(ODIN) test shared/ui -extra-linker-flags:"$(LDFLAGS)"
+	$(ODIN) test shared/markdown -extra-linker-flags:"$(LDFLAGS)"
 	$(ODIN) test src/termark
 	$(ODIN) test src/harness -extra-linker-flags:"-lcurl -lz"
 	$(ODIN) test src -extra-linker-flags:"$(LDFLAGS)"

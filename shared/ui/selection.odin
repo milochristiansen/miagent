@@ -1,7 +1,7 @@
 // Drag selection over the conversation draw list. The transcript is drawn
 // manually, so this records each drawn character with its screen rectangle and
 // maps mouse positions back to those cells.
-package main
+package ui
 
 import "core:math"
 import "core:strings"

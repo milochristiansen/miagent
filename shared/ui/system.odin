@@ -1,7 +1,7 @@
 // Small bindings for host integration shims implemented in portal.c.
-package main
+package ui
 
-foreign import system "../build/libmiagent.a"
+foreign import system "../../build/libmiagent.a"
 
 @(default_calling_convention = "c")
 foreign system {
