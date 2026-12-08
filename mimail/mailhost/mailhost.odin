@@ -582,3 +582,25 @@ marshal_array :: proc(arr: json.Array) -> (string, string) {
 	defer delete(data)
 	return strings.clone(string(data)), ""
 }
+
+// function_docs is the model-facing signature reference. It is generated from
+// the same host surface the callback enforces.
+function_docs :: proc() -> string {
+	return `mail.search(query, options?) -> {id,subject,from,snippet,received_at,priority}[]
+mail.getMessage(messageId) -> {id,thread_id,subject,body_text,from,to,cc,facts...}
+mail.getThread(threadId) -> {id,messages[]}
+mail.listAccounts() -> {id,address,display_name}[]
+mail.listLabels() -> string[]
+mail.listRules() -> {id,name,authority}[]
+mail.getBrief() -> {body_md}
+mail.explainPriority(messageId) -> {found,priority,source,reason}
+mail.label(messageId, labels[]) -> {ok,id}
+mail.archive(messageId) -> {ok,id}
+mail.markRead(messageId) -> {ok,id}
+mail.moveToTrash(messageId) -> {ok,id}   // reversible trash only
+mail.setPriority(messageId, priority) -> {ok,id}
+mail.createLabel(name) -> {ok,name}
+mail.createDraft({thread_id?,subject?,body_text?}) -> {ok,id,status}
+mail.draftReply(threadId, {body_text?}) -> {ok,id,status}
+No send, purge, shell, HTTP, or file I/O functions exist.`
+}

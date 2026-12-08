@@ -1006,7 +1006,11 @@ store_record_agent_event :: proc(store: ^Store, ev: Agent_Event_Input) -> (id: i
 	stmt_bind_i64(stmt, 2, ev.at > 0 ? ev.at : time_to_now())
 	stmt_bind_text(stmt, 3, ev.kind)
 	stmt_bind_text(stmt, 4, len(ev.trigger) > 0 ? ev.trigger : "agent")
-	stmt_bind_text(stmt, 5, ev.rule_id)
+	if len(ev.rule_id) > 0 {
+		stmt_bind_text(stmt, 5, ev.rule_id)
+	} else {
+		stmt_bind_null(stmt, 5)
+	}
 	stmt_bind_text(stmt, 6, ev.run_id)
 	stmt_bind_text(stmt, 7, ev.tool)
 	stmt_bind_text(stmt, 8, ev.source)
@@ -1130,6 +1134,8 @@ Agent_Event_Row :: struct {
 	tool:         string,
 	result_json:  string,
 	undo_token:   string,
+	source:       string,
+	host_calls_json: string,
 }
 
 agent_event_row_destroy :: proc(row: ^Agent_Event_Row) {
@@ -1140,12 +1146,14 @@ agent_event_row_destroy :: proc(row: ^Agent_Event_Row) {
 	delete(row.tool)
 	delete(row.result_json)
 	delete(row.undo_token)
+	delete(row.source)
+	delete(row.host_calls_json)
 	row^ = {}
 }
 
 store_get_agent_event :: proc(store: ^Store, id: i64) -> (row: Agent_Event_Row, found: bool, err: string) {
 	stmt, prep_err := stmt_prepare(store.db, `
-		SELECT id, at, kind, trigger, rule_id, run_id, tool, result_json, undo_token
+		SELECT id, at, kind, trigger, rule_id, run_id, tool, result_json, undo_token, source, host_calls_json
 		FROM agent_events WHERE id = ?`)
 	if len(prep_err) > 0 do return {}, false, prep_err
 	defer stmt_finalize(&stmt)
@@ -1163,12 +1171,14 @@ store_get_agent_event :: proc(store: ^Store, id: i64) -> (row: Agent_Event_Row, 
 		tool = stmt_column_text(stmt, 6),
 		result_json = stmt_column_text(stmt, 7),
 		undo_token = stmt_column_text(stmt, 8),
+		source = stmt_column_text(stmt, 9),
+		host_calls_json = stmt_column_text(stmt, 10),
 	}, true, ""
 }
 
 store_list_recent_agent_events :: proc(store: ^Store, limit: int = 100) -> (rows: []Agent_Event_Row, err: string) {
 	stmt, prep_err := stmt_prepare(store.db, `
-		SELECT id, at, kind, trigger, rule_id, run_id, tool, result_json, undo_token
+		SELECT id, at, kind, trigger, rule_id, run_id, tool, result_json, undo_token, source, host_calls_json
 		FROM agent_events ORDER BY id DESC LIMIT ?`)
 	if len(prep_err) > 0 do return nil, prep_err
 	defer stmt_finalize(&stmt)
@@ -1188,6 +1198,8 @@ store_list_recent_agent_events :: proc(store: ^Store, limit: int = 100) -> (rows
 			tool = stmt_column_text(stmt, 6),
 			result_json = stmt_column_text(stmt, 7),
 			undo_token = stmt_column_text(stmt, 8),
+			source = stmt_column_text(stmt, 9),
+			host_calls_json = stmt_column_text(stmt, 10),
 		})
 	}
 	return out[:], ""

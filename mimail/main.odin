@@ -13,6 +13,7 @@ import glfw "vendor:glfw"
 import gl "vendor:OpenGL"
 import markdown "../shared/markdown"
 import ui "../shared/ui"
+import agent "./agent"
 import brief "./brief"
 import ingest "./ingest"
 import mailconfig "./config"
@@ -21,6 +22,7 @@ import notify "./notify"
 import quickrule "./quickrule"
 import store "./store"
 import triage "./triage"
+import turnview "../shared/turnview"
 
 WIN_W :: i32(1440)
 WIN_H :: i32(900)
@@ -55,8 +57,9 @@ NAV := [?]Nav_Item{
 }
 
 Ui_Message :: struct {
-	id:      i64,
-	sender:  string,
+	id:        i64,
+	thread_id: i64,
+	sender:    string,
 	address: string,
 	subject: string,
 	snippet: string,
@@ -371,11 +374,15 @@ Mimail_App :: struct {
 	brief_body:  string,
 	brief_model: string,
 	brief_note:  string,
+	agent_view:  turnview.Conversation_View,
+	agent_input: [2048]u8,
+	agent_note:  string,
 }
 
 ui_message_clone :: proc(m: Ui_Message) -> Ui_Message {
 	return Ui_Message{
 		id = m.id,
+		thread_id = m.thread_id,
 		sender = strings.clone(m.sender),
 		address = strings.clone(m.address),
 		subject = strings.clone(m.subject),
@@ -503,6 +510,7 @@ load_messages :: proc(app: ^Mimail_App) {
 					name, address := parse_sender(row.from_json)
 					append(&app.messages, Ui_Message{
 						id = row.id,
+						thread_id = row.thread_id,
 						sender = name,
 						address = address,
 						subject = strings.clone(row.subject),
@@ -709,6 +717,7 @@ generate_daily_brief :: proc(app: ^Mimail_App) {
 	body, model, err := brief.generate_and_save(&app.db, app.account_id, name, app.data_dir)
 	if len(err) > 0 {
 		delete(app.brief_note)
+		turnview.view_destroy(&app.agent_view)
 		app.brief_note = err
 		return
 	}
@@ -944,6 +953,10 @@ draw_reader :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 			// Actions land with the mail store.
 		}
 		bx += bw + 6
+	}
+	if ui.button(list, ui.zstr("##ask-agent"), ui.rect(bx, tb_y, 86, 26), "Ask agent", f.ui, 11.5,
+		th.fg, th.accent, th.accent_hi, th.accent_hi, 5) {
+		app.view = .Agent
 	}
 
 	ui.rule(list, x + 24, x + w - 24, 54, th.border_soft)
@@ -1301,6 +1314,181 @@ draw_rules :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 	draw_quick_editor(app, list)
 }
 
+agent_context_json :: proc(app: ^Mimail_App) -> string {
+	obj := make(json.Object)
+	obj_set_json(&obj, "account_id", json.Integer(app.account_id))
+	if app.selected >= 0 && app.selected < len(app.messages) {
+		msg := &app.messages[app.selected]
+		if msg.id > 0 {
+			obj_set_json(&obj, "message_id", json.String(fmt.aprintf("%d", msg.id)))
+			obj_set_json(&obj, "thread_id", json.String(fmt.aprintf("%d", msg.thread_id)))
+			obj_set_json(&obj, "subject", json.String(strings.clone(msg.subject)))
+			obj_set_json(&obj, "sender", json.String(strings.clone(msg.sender)))
+			obj_set_json(&obj, "priority", json.String(strings.clone(msg.priority)))
+		}
+	}
+	data, err := json.marshal(obj)
+	json.destroy_value(obj)
+	if err != nil do return strings.clone("{}")
+	defer delete(data)
+	return strings.clone(string(data))
+}
+
+submit_agent :: proc(app: ^Mimail_App) {
+	prompt := strings.trim_space(quick_buf_string(app.agent_input[:]))
+	if len(prompt) == 0 || !app.store_ready do return
+	turnview.view_add_user(&app.agent_view, prompt)
+	ctx_json := agent_context_json(app)
+	defer delete(ctx_json)
+	turn, err := agent.run_turn(&app.db, app.account_id, app.data_dir, prompt, ctx_json)
+	defer agent.turn_destroy(&turn)
+	if len(err) > 0 {
+		turnview.view_add_error(&app.agent_view, err)
+		delete(err)
+	} else {
+		if len(turn.explanation) > 0 {
+			turnview.view_append(&app.agent_view, turnview.View_Message{
+				kind = .Assistant, text = turn.explanation, name = "MiMail",
+			})
+		}
+		if len(turn.program) > 0 {
+			turnview.view_append(&app.agent_view, turnview.View_Message{
+				kind = .Tool,
+				name = "psychoscript",
+				args = turn.program,
+				stdout = turn.host_calls_json,
+				status = len(turn.error) > 0 ? .Failed : .Ok,
+				code = turn.host_calls,
+			})
+		}
+		if len(turn.error) > 0 {
+			turnview.view_add_error(&app.agent_view, turn.error)
+		} else {
+			turnview.view_add_note(&app.agent_view, fmt.tprintf("Ran %d host call%s.", turn.host_calls, turn.host_calls == 1 ? "" : "s"))
+			if len(turn.result_json) > 0 {
+				summary := turn.result_json
+				if len(summary) > 240 do summary = summary[:240]
+				turnview.view_add_note(&app.agent_view, fmt.tprintf("Result: %s", summary))
+			}
+		}
+	}
+	app.agent_input = {}
+	load_messages(app)
+	load_events(app)
+	load_notifications(app)
+}
+
+draw_agent :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
+	th := app.th
+	f := app.f
+	x := RAIL_W
+	w := app.width - x
+	h := app.height
+	ui.panel(list, ui.rect(x, 0, w, h), th.bg, 0)
+	ui.text_font(list, f.ui, 24, x + 24, 18, th.fg, "Agent")
+	ui.text_font(list, f.ui, 11, x + 24, 50, th.fg_faint, "In-process code mode · mail.* host functions")
+
+	ctx_w := f32(300)
+	ctx_rect := ui.rect(x + 16, 80, ctx_w, h - 170)
+	ui.panel(list, ctx_rect, th.bg_panel, 8, th.border_soft, 1)
+	ui.text_font(list, f.ui, TINY_PX, ctx_rect.x + 14, ctx_rect.y + 12, th.fg_faint, "CONTEXT")
+	cy := ctx_rect.y + 34
+	if app.selected >= 0 && app.selected < len(app.messages) {
+		msg := &app.messages[app.selected]
+		ui.text_font(list, f.ui, 13, ctx_rect.x + 14, cy, th.fg, msg.sender)
+		cy += 18
+		ui.text_wrapped(list, f.ui, 12, ctx_rect.x + 14, cy, ctx_rect.w - 28, th.fg_dim, msg.subject)
+		cy += 48
+		ui.text_font(list, f.ui, 10, ctx_rect.x + 14, cy, th.fg_faint,
+			fmt.tprintf("%s · %s", msg.priority, msg.time))
+	} else {
+		ui.text_font(list, f.ui, 12, ctx_rect.x + 14, cy, th.fg_dim, "No message selected")
+	}
+	cy = ctx_rect.y + 150
+	ui.text_font(list, f.ui, TINY_PX, ctx_rect.x + 14, cy, th.fg_faint, "CAN DO")
+	cy += 18
+	ui.text_wrapped(list, f.ui, 10.5, ctx_rect.x + 14, cy, ctx_rect.w - 28, th.fg_dim,
+		"search · read · run code · draft · label · archive · snooze · write & test rules")
+	cy += 70
+	ui.text_font(list, f.ui, TINY_PX, ctx_rect.x + 14, cy, th.fg_faint, "CANNOT")
+	cy += 18
+	ui.text_wrapped(list, f.ui, 10.5, ctx_rect.x + 14, cy, ctx_rect.w - 28, th.red,
+		"send mail · permanently delete · host shell · fetch URLs · file I/O")
+
+	chat_x := ctx_rect.x + ctx_rect.w + 16
+	chat_w := app.width - chat_x - 20
+	composer_h := f32(92)
+	composer_y := h - composer_h - 16
+	ui.mi_clip_push(list, chat_x, 74, chat_x + chat_w, composer_y - 8)
+	y := f32(80)
+	for msg in app.agent_view.messages {
+		switch msg.kind {
+		case .User:
+			_, text_h := ui.measure(f.ui, 12.5, msg.text, chat_w - 28)
+			card_h := text_h + 20
+			ui.panel(list, ui.rect(chat_x, y, chat_w, card_h), th.bg_raised, 6, th.border_soft, 1)
+			ui.text_wrapped(list, f.ui, 12.5, chat_x + 14, y + 10, chat_w - 28, th.fg, msg.text)
+			y += card_h + 8
+		case .Assistant:
+			ui.text_font(list, f.ui, 11, chat_x + 4, y, th.accent, "agent")
+			y += 16
+			y += _text_height(msg.text, chat_w - 20)
+			_ = markdown.draw_markdown(list, f.ui, f.mono, 13.5, chat_x + 4, y, chat_w - 20, th, msg.text, th.fg)
+			y += 14
+		case .Tool:
+			head := ui.rect(chat_x, y, chat_w, 24)
+			ui.panel(list, head, th.bg_panel, 5, th.border_soft, 1)
+			ui.text_font(list, f.mono, 10.5, head.x + 10, head.y + 6, th.fg_dim,
+				fmt.tprintf("CODE · %d host call%s", msg.code, msg.code == 1 ? "" : "s"))
+			y += 24
+			lines := strings.split(msg.args, "\n")
+			defer delete(lines)
+			code_h := min(f32(len(lines) * 15 + 12), 200)
+			ui.panel(list, ui.rect(chat_x, y, chat_w, code_h), th.bg_deep, 5, th.border_soft, 1)
+			ly := y + 6
+			for line, i in lines {
+				if i >= 12 do break
+				ui.text_font(list, f.mono, 10.5, chat_x + 10, ly, th.fg_dim, line)
+				ly += 15
+			}
+			y += code_h + 8
+			if len(msg.stdout) > 0 {
+				ui.text_font(list, f.mono, 9.5, chat_x + 6, y, th.fg_faint, "host-call trace recorded")
+				y += 16
+			}
+			y += 8
+		case .Error:
+			card_h := ui.text_wrapped(list, f.ui, 11.5, chat_x + 12, y + 8, chat_w - 24, th.red, msg.text) + 16
+			ui.panel(list, ui.rect(chat_x, y, chat_w, card_h), ui.alpha(th.red, 0.10), 6, ui.alpha(th.red, 0.35), 1)
+			y += card_h + 8
+		case .Note:
+			ui.text_font(list, f.ui, 10.5, chat_x + 4, y, th.fg_faint, msg.text)
+			y += 18
+		case .Reasoning:
+			ui.text_font(list, f.ui, 10.5, chat_x + 4, y, th.fg_faint, "reasoning hidden")
+			y += 16
+		}
+	}
+	ui.mi_clip_pop(list)
+
+	ui.panel(list, ui.rect(chat_x, composer_y, chat_w, composer_h), th.bg_panel, 7, th.border_soft, 1)
+	ui.text_font(list, f.ui, 10.5, chat_x + 12, composer_y + 10, th.fg_faint,
+		"Ask about this message, or ask the agent to act. Enter runs; writes return undo tokens.")
+	ui.mi_set_cursor_screen(chat_x + 10, composer_y + 30)
+	ui.igSetNextItemWidth(chat_w - 120)
+	submit := ui.igInputText(ui.zstr("##agent-input"), &app.agent_input[0], uint(len(app.agent_input)),
+		ui.INPUT_TEXT_ENTER_RETURNS_TRUE, nil, nil)
+	if ui.button(list, ui.zstr("##agent-run"), ui.rect(chat_x + chat_w - 100, composer_y + 30, 88, 28), "Run", f.ui, 11.5,
+		th.bg, th.accent, th.accent_hi, th.accent_hi, 5) || submit {
+		submit_agent(app)
+	}
+}
+
+_text_height :: proc(text: string, width: f32) -> f32 {
+	lines := strings.count(text, "\n") + 1
+	return f32(lines) * 18
+}
+
 draw_settings :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 	th := app.th
 	f := app.f
@@ -1393,7 +1581,7 @@ mimail_frame :: proc(app: ^Mimail_App) {
 	case .Daily:
 		draw_daily(app, list)
 	case .Agent:
-		draw_placeholder(app, list)
+		draw_agent(app, list)
 	}
 	draw_notifications(app, list)
 }
@@ -1480,6 +1668,7 @@ main :: proc() {
 	case "settings": app.view = .Settings
 	}
 
+	turnview.view_init(&app.agent_view)
 	mail_cfg, config_note := mailconfig.load()
 	app.mail_config = mail_cfg
 	settings_editor_from_config(&app.settings, app.mail_config)
@@ -1600,6 +1789,10 @@ main :: proc() {
 		}
 	}
 	load_messages(&app)
+	if prompt := os.get_env("MIMAIL_AGENT_PROMPT", context.temp_allocator); len(prompt) > 0 && app.store_ready {
+		quick_buf_set(app.agent_input[:], prompt)
+		submit_agent(&app)
+	}
 	if len(os.get_env("MIMAIL_TRIAGE", context.temp_allocator)) > 0 && app.store_ready {
 		run_model_triage(&app)
 	}
@@ -1626,6 +1819,9 @@ main :: proc() {
 	if len(os.get_env("MIMAIL_QUICK", context.temp_allocator)) > 0 {
 		app.view = .Rules
 		quick_editor_reset(&app.quick)
+	}
+	if prompt := os.get_env("MIMAIL_AGENT_PROMPT", context.temp_allocator); len(prompt) > 0 {
+		app.view = .Agent
 	}
 	defer {
 		app_messages_destroy(&app)

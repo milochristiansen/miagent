@@ -50,6 +50,12 @@ MIMAIL_DATA_DIR=/tmp/mimail-data MIMAIL_VIEW=daily MIMAIL_BRIEF=1 ./build/mimail
 MIMAIL_DATA_DIR=/tmp/mimail-data MIMAIL_MAILDIR=/path/to/Maildir MIMAIL_TRIAGE=1 ./build/mimail
 ```
 
+Run one agent code-mode turn at launch (live provider):
+```sh
+MIMAIL_DATA_DIR=/tmp/mimail-data MIMAIL_VIEW=agent \
+  MIMAIL_AGENT_PROMPT='Read the selected message and label it reviewed' ./build/mimail
+```
+
 Model triage/brief overrides:
 ```sh
 MIMAIL_TRIAGE_MODEL=... MIMAIL_BRIEF_MODEL=... MIMAIL_DAILY_TOKEN_BUDGET=500000 ./build/mimail
@@ -196,6 +202,7 @@ mimail/           MiMail mail frontend (M1 shell) + planning handoff
   quickrule/      package `quickrule`: JSON condition/action vocabulary -> psychoscript
   notify/         package `notify`: notify-send bridge + quiet-hours policy
   config/         package `mailconfig`: mail-specific config.json load/save
+  agent/          package `agent`: code-mode prompt, program extraction, sandbox run, audit
   clef/           package `clef`: Cloudflare Clef decision-model client
   triage/         package `triage`: deterministic facts + Cloudflare Clef classifier
   brief/          package `brief`: deterministic daily brief + optional model prose

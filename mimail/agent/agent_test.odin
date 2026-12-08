@@ -1,0 +1,99 @@
+package agent
+
+import "core:fmt"
+import "core:strings"
+import "core:testing"
+import store "../store"
+
+Fake :: struct {
+	reply: string,
+}
+
+fake_complete :: proc(project_dir, model, system, prompt: string, max_tokens: int, user_data: rawptr) -> (string, string) {
+	_ = project_dir
+	_ = model
+	_ = system
+	_ = prompt
+	_ = max_tokens
+	f := cast(^Fake)user_data
+	return strings.clone(f.reply), ""
+}
+
+fixture :: proc(t: ^testing.T) -> (store.Store, i64, i64, i64, bool) {
+	st, err := store.store_open(":memory:")
+	if !testing.expectf(t, len(err) == 0, "store: %s", err) do return {}, 0, 0, 0, false
+	account: i64
+	message: i64
+	thread: i64
+	account, _ = store.store_insert_account(&st, store.Account_Input{
+		address = "milo@northstar.dev", display_name = "Milo", domain = "northstar.dev",
+		color = "#81a2be", inbox_path = "/tmp/Inbox", archive_path = "/tmp/archive",
+	})
+	thread, _ = store.store_insert_thread(&st, store.Thread_Input{
+		account_id = account, subject_norm = "contract", last_message_at = 10,
+		message_count = 1, unread_count = 1,
+	})
+	message, _, _ = store.store_insert_message(&st, store.Message_Input{
+		account_id = account, thread_id = thread, raw_sha256 = "agent-1",
+		raw_path = "/tmp/raw", subject = "Contract redlines",
+		from_json = `[{"name":"Sarah","address":"sarah@northstar.dev"}]`,
+		to_json = `[{"name":"Milo","address":"milo@northstar.dev"}]`,
+		received_at = 10, snippet = "redlines", body_text = "Please review section 4.2.",
+		from_text = "Sarah", to_text_ = "Milo",
+	})
+	return st, account, thread, message, true
+}
+
+@(test)
+test_agent_code_mode_loop :: proc(t: ^testing.T) {
+	st, account, thread, message, ok := fixture(t)
+	if !ok do return
+	defer store.store_close(&st)
+	ctx := strings.concatenate({`{"message_id":"`, fmt.tprintf("%d", message), `","thread_id":"`, fmt.tprintf("%d", thread), `"}`})
+	defer delete(ctx)
+	f := Fake{reply = "I'll search, read the thread, label it, and draft a reply.\n```js\nconst found = await mail.search(\"contract\");\nconst m = await mail.getMessage(found[0].id);\nawait mail.label(m.id, [\"seen\"]);\nconst d = await mail.draftReply(m.thread_id, { body: \"Ack\" });\nreturn { draftId: d.id, subject: m.subject };\n```"}
+	turn, err := run_turn(&st, account, ".", "Read this thread, label it, and draft a reply", ctx, fake_complete, &f)
+	defer turn_destroy(&turn)
+	if !testing.expectf(t, len(err) == 0, "run_turn: %s", err) do return
+	testing.expect_value(t, turn.error, "")
+	testing.expect(t, strings.contains(turn.explanation, "draft a reply"))
+	testing.expect(t, strings.contains(turn.program, "mail.getThread") == false)
+	testing.expect(t, strings.contains(turn.program, "mail.search"))
+	testing.expect(t, strings.contains(turn.program, "mail.getMessage"))
+	testing.expect_value(t, turn.host_calls, 4)
+	testing.expect(t, strings.contains(turn.result_json, `"draftId"`))
+	testing.expect(t, len(turn.undo_token) > 0)
+
+	labelled, _ := store.store_message_has_label(&st, message, "seen")
+	testing.expect(t, labelled)
+
+	events, eerr := store.store_list_recent_agent_events(&st, 5)
+	defer store.agent_event_rows_destroy(&events)
+	testing.expect_value(t, eerr, "")
+	if testing.expect_value(t, len(events), 1) {
+		testing.expect_value(t, events[0].kind, "code_run")
+		testing.expect(t, strings.contains(events[0].source, "mail.getMessage"))
+		testing.expect(t, len(events[0].undo_token) > 0)
+		testing.expect(t, strings.contains(events[0].host_calls_json, "mail.search"))
+	}
+}
+
+@(test)
+test_agent_rejects_send_and_missing_fence :: proc(t: ^testing.T) {
+	st, account, _, _, ok := fixture(t)
+	if !ok do return
+	defer store.store_close(&st)
+	ctx := "{}"
+	f := Fake{reply = "trying\n```js\nawait mail.send({ to: \"x@y.z\" });\nawait mail.delete(1);\nreturn null;\n```"}
+	turn, err := run_turn(&st, account, ".", "send it", ctx, fake_complete, &f)
+	defer turn_destroy(&turn)
+	testing.expect_value(t, err, "")
+	testing.expect(t, len(turn.error) > 0)
+	testing.expect_value(t, turn.host_calls, 0)
+
+	bad := Fake{reply = "no code here"}
+	turn2, err2 := run_turn(&st, account, ".", "do something", ctx, fake_complete, &bad)
+	defer turn_destroy(&turn2)
+	testing.expect_value(t, err2, "")
+	testing.expect(t, strings.contains(turn2.error, "code fence"))
+}
