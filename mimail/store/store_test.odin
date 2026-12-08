@@ -124,6 +124,15 @@ test_mail_host_store_operations :: proc(t: ^testing.T) {
 	testing.expect_value(t, source, "script")
 	testing.expect_value(t, reason, "GitHub notification")
 
+	inbox2, ierr2 := store_inbox(&s, account, 10)
+	defer message_rows_destroy(&inbox2)
+	testing.expect_value(t, ierr2, "")
+	if testing.expect_value(t, len(inbox2), 1) {
+		testing.expect_value(t, inbox2[0].priority, "low")
+		testing.expect_value(t, inbox2[0].priority_source, "script")
+		testing.expect_value(t, inbox2[0].priority_reason, "GitHub notification")
+	}
+
 	testing.expect_value(t, store_set_archived(&s, message, true), "")
 	testing.expect_value(t, store_set_read(&s, message, true), "")
 	testing.expect_value(t, store_set_trashed(&s, message, false), "")

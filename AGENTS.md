@@ -21,6 +21,11 @@ Render the MiMail skeleton to a PPM and exit:
 MIMAIL_DATA_DIR=/tmp/mimail-data MIMAIL_MAILDIR=/path/to/Maildir \
   MIMAIL_SCREENSHOT=/tmp/mimail.ppm ./build/mimail
 
+Open MiMail with the priority "Why?" card expanded (dev aid):
+```sh
+MIMAIL_DATA_DIR=/tmp/mimail-data MIMAIL_WHY=1 ./build/mimail
+```
+
 Open MiMail on a specific view (`daily`, `mail`, `agent`, `rules`, `activity`):
 
 ```sh

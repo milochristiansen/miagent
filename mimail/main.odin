@@ -56,6 +56,8 @@ Ui_Message :: struct {
 	time:     string,
 	unread:   bool,
 	priority: string,
+	priority_source: string,
+	priority_reason: string,
 }
 
 DEMO_MESSAGES := [?]Ui_Message{
@@ -133,6 +135,7 @@ Mimail_App :: struct {
 	rules:       []store.Rule_Row,
 	rule_selected: int,
 	events:      []store.Agent_Event_Row,
+	why_open:    bool,
 }
 
 ui_message_clone :: proc(m: Ui_Message) -> Ui_Message {
@@ -145,6 +148,8 @@ ui_message_clone :: proc(m: Ui_Message) -> Ui_Message {
 		time = strings.clone(m.time),
 		unread = m.unread,
 		priority = strings.clone(m.priority),
+		priority_source = strings.clone(m.priority_source),
+		priority_reason = strings.clone(m.priority_reason),
 	}
 }
 
@@ -156,6 +161,8 @@ ui_message_destroy :: proc(m: ^Ui_Message) {
 	delete(m.body)
 	delete(m.time)
 	delete(m.priority)
+	delete(m.priority_source)
+	delete(m.priority_reason)
 	m^ = {}
 }
 
@@ -259,7 +266,9 @@ load_messages :: proc(app: ^Mimail_App) {
 						body = strings.clone(row.body_text),
 						time = format_mail_time(row.received_at),
 						unread = !row.is_read,
-						priority = row.priority,
+						priority = strings.clone(row.priority),
+						priority_source = strings.clone(row.priority_source),
+						priority_reason = strings.clone(row.priority_reason),
 					})
 				}
 			} else {
@@ -432,6 +441,7 @@ draw_message_list :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 	for msg, i in app.messages {
 		row := ui.rect(x, y, LIST_W, 86)
 		if ui.hit(ui.zstr(fmt.tprintf("##msg-%d", i)), row) {
+			if app.selected != i do app.why_open = false
 			app.selected = i
 		}
 		if app.selected == i {
@@ -494,8 +504,14 @@ draw_reader :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 	if len(msg.priority) > 0 {
 		col := priority_color(th, msg.priority)
 		label_w, _ := ui.measure(f.ui, 11, msg.priority)
-		ui.pill(list, x + w - label_w - 42, 74, 20, msg.priority, f.ui, 11,
+		pill_x := x + w - label_w - 42
+		ui.pill(list, pill_x, 74, 20, msg.priority, f.ui, 11,
 			col, ui.alpha(col, 0.14), ui.alpha(col, 0.35))
+		why_rect := ui.rect(pill_x - 54, 74, 46, 20)
+		if ui.button(list, ui.zstr(fmt.tprintf("##why-%d", app.selected)), why_rect, "Why?", f.ui, 10.5,
+			th.fg_dim, th.bg_raised, th.bg_hover, th.bg_active, 5, th.border_soft) {
+			app.why_open = !app.why_open
+		}
 	}
 
 	// Sender row.
@@ -518,6 +534,16 @@ draw_reader :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 	ui.panel(list, hint, ui.alpha(th.bg_raised, 0.8), 6, th.border_soft, 1)
 	ui.text_font(list, f.ui, 11.5, hint.x + 12, hint.y + 11, th.fg_faint,
 		"Agent actions and saved rules render here in M4-M6.")
+
+	if app.why_open && len(msg.priority) > 0 {
+		card := ui.rect(x + w - 390, 150, 360, 132)
+		ui.panel(list, card, th.bg_raised, 8, th.border, 1)
+		ui.text_font(list, f.ui, 13, card.x + 14, card.y + 12, th.fg, "Why this priority?")
+		ui.text_font(list, f.ui, 11, card.x + 14, card.y + 32, th.fg_dim,
+			fmt.tprintf("%s · %s", msg.priority, len(msg.priority_source) > 0 ? msg.priority_source : "unknown source"))
+		reason := len(msg.priority_reason) > 0 ? msg.priority_reason : "No reason recorded."
+		ui.text_wrapped(list, f.ui, 11.5, card.x + 14, card.y + 54, card.w - 28, th.fg_dim, reason)
+	}
 }
 
 draw_activity :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
@@ -878,6 +904,7 @@ main :: proc() {
 	load_messages(&app)
 	load_rules(&app)
 	load_events(&app)
+	if len(os.get_env("MIMAIL_WHY", context.temp_allocator)) > 0 do app.why_open = true
 	defer {
 		app_messages_destroy(&app)
 		if len(app.rules) > 0 do store.rule_rows_destroy(&app.rules)

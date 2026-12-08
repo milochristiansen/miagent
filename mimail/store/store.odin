@@ -63,6 +63,8 @@ Message_Row :: struct {
 	body_text:   string,
 	is_read:     bool,
 	priority:    string,
+	priority_source: string,
+	priority_reason: string,
 }
 
 Account_Row :: struct {
@@ -220,7 +222,7 @@ store_index_message :: proc(store: ^Store, id: i64, input: Message_Input) -> str
 store_inbox :: proc(store: ^Store, account_id: i64, limit: int = 100) -> (rows: []Message_Row, err: string) {
 	stmt, prep_err := stmt_prepare(store.db, `
 		SELECT m.id, m.thread_id, m.subject, m.from_json, m.received_at, m.snippet,
-		       m.body_text, m.is_read, d.priority
+		       m.body_text, m.is_read, d.priority, d.source, d.reason
 		FROM messages m
 		LEFT JOIN decisions d ON d.message_id = m.id
 		WHERE m.account_id = ? AND m.is_archived = 0 AND m.is_trashed = 0
@@ -246,6 +248,8 @@ store_inbox :: proc(store: ^Store, account_id: i64, limit: int = 100) -> (rows: 
 			body_text = stmt_column_text(stmt, 6),
 			is_read = stmt_column_i64(stmt, 7) != 0,
 			priority = stmt_column_text(stmt, 8),
+			priority_source = stmt_column_text(stmt, 9),
+			priority_reason = stmt_column_text(stmt, 10),
 		})
 	}
 	return out[:], ""
@@ -254,7 +258,7 @@ store_inbox :: proc(store: ^Store, account_id: i64, limit: int = 100) -> (rows: 
 store_search :: proc(store: ^Store, query: string, limit: int = 100) -> (rows: []Message_Row, err: string) {
 	stmt, prep_err := stmt_prepare(store.db, `
 		SELECT m.id, m.thread_id, m.subject, m.from_json, m.received_at, m.snippet,
-		       m.body_text, m.is_read, d.priority
+		       m.body_text, m.is_read, d.priority, d.source, d.reason
 		FROM message_fts f
 		JOIN messages m ON m.id = f.rowid
 		LEFT JOIN decisions d ON d.message_id = m.id
@@ -281,6 +285,8 @@ store_search :: proc(store: ^Store, query: string, limit: int = 100) -> (rows: [
 			body_text = stmt_column_text(stmt, 6),
 			is_read = stmt_column_i64(stmt, 7) != 0,
 			priority = stmt_column_text(stmt, 8),
+			priority_source = stmt_column_text(stmt, 9),
+			priority_reason = stmt_column_text(stmt, 10),
 		})
 	}
 	return out[:], ""
@@ -493,6 +499,8 @@ message_row_destroy :: proc(row: ^Message_Row) {
 	delete(row.snippet)
 	delete(row.body_text)
 	delete(row.priority)
+	delete(row.priority_source)
+	delete(row.priority_reason)
 	row^ = {}
 }
 
