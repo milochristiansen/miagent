@@ -308,6 +308,7 @@ Mimail_App :: struct {
 	events:      []store.Agent_Event_Row,
 	why_open:    bool,
 	quick:       Quick_Editor,
+	notifications: []store.Notification_Row,
 }
 
 ui_message_clone :: proc(m: Ui_Message) -> Ui_Message {
@@ -503,6 +504,46 @@ load_events :: proc(app: ^Mimail_App) {
 		return
 	}
 	app.events = events
+}
+
+load_notifications :: proc(app: ^Mimail_App) {
+	if len(app.notifications) > 0 {
+		store.notification_rows_destroy(&app.notifications)
+	}
+	if !app.store_ready do return
+	rows, err := store.store_list_unread_notifications(&app.db, 8)
+	if len(err) > 0 {
+		fmt.eprintln("mimail notifications:", err)
+		delete(err)
+		return
+	}
+	app.notifications = rows
+}
+
+draw_notifications :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
+	if len(app.notifications) == 0 do return
+	th := app.th
+	f := app.f
+	n := &app.notifications[0]
+	card := ui.rect(app.width - 430, app.height - 152, 410, 118)
+	ui.panel(list, card, th.bg_raised, 8, ui.alpha(th.accent, 0.55), 1)
+	ui.dot(list, card.x + 16, card.y + 18, 4, th.accent)
+	ui.text_font(list, f.ui, 13, card.x + 28, card.y + 10, th.fg, n.title)
+	ui.text_wrapped(list, f.ui, 11.5, card.x + 16, card.y + 34, card.w - 120, th.fg_dim, n.body)
+	ui.text_font(list, f.ui, TINY_PX, card.x + 16, card.y + card.h - 22, th.fg_faint,
+		format_mail_time(n.at))
+	if ui.button(list, ui.zstr("##dismiss-notification"), ui.rect(card.x + card.w - 96, card.y + card.h - 38, 80, 26),
+		"Dismiss", f.ui, 10.5, th.fg, th.bg_panel, th.bg_hover, th.bg_active, 5, th.border_soft) {
+		if err := store.store_mark_notification_read(&app.db, n.id); len(err) > 0 {
+			fmt.eprintln("mimail notification:", err)
+			delete(err)
+		}
+		load_notifications(app)
+	}
+	if len(app.notifications) > 1 {
+		ui.text_font(list, f.ui, TINY_PX, card.x + 120, card.y + card.h - 22, th.fg_faint,
+			fmt.tprintf("+%d more", len(app.notifications) - 1))
+	}
 }
 
 source_excerpt :: proc(source: string) -> string {
@@ -1011,6 +1052,7 @@ mimail_frame :: proc(app: ^Mimail_App) {
 	case .Daily, .Agent:
 		draw_placeholder(app, list)
 	}
+	draw_notifications(app, list)
 }
 
 main :: proc() {
@@ -1157,8 +1199,9 @@ main :: proc() {
 								archive_min_free_bytes = account_row.archive_min_free_bytes,
 							}
 							stats, warnings := ingest.ingest_maildir(&app.db, account, opts)
-							fmt.printf("mimail ingest: %d listed, %d inserted, %d duplicates, %d archived, %d pruned, %d rules (%d matched), %d failed\n",
-								stats.listed, stats.inserted, stats.duplicates, stats.archived, stats.pruned, stats.rules_run, stats.rules_matched, stats.failed)
+							fmt.printf("mimail ingest: %d listed, %d inserted, %d duplicates, %d archived, %d pruned, %d rules (%d matched, %d notified), %d failed\n",
+								stats.listed, stats.inserted, stats.duplicates, stats.archived, stats.pruned, stats.rules_run,
+								stats.rules_matched, stats.notifications, stats.failed)
 							if len(warnings) > 0 {
 								fmt.eprintln("mimail ingest warnings:", warnings)
 								delete(warnings)
@@ -1183,6 +1226,7 @@ main :: proc() {
 	load_messages(&app)
 	load_rules(&app)
 	load_events(&app)
+	load_notifications(&app)
 	if len(os.get_env("MIMAIL_WHY", context.temp_allocator)) > 0 do app.why_open = true
 	if len(os.get_env("MIMAIL_QUICK", context.temp_allocator)) > 0 {
 		app.view = .Rules
@@ -1192,6 +1236,7 @@ main :: proc() {
 		app_messages_destroy(&app)
 		if len(app.rules) > 0 do store.rule_rows_destroy(&app.rules)
 		if len(app.events) > 0 do store.agent_event_rows_destroy(&app.events)
+		if len(app.notifications) > 0 do store.notification_rows_destroy(&app.notifications)
 		quick_editor_destroy(&app.quick)
 		if app.store_ready do store.store_close(&app.db)
 	}

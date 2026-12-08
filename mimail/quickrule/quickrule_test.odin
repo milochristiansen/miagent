@@ -72,6 +72,19 @@ test_compile_and_run_quick_rule :: proc(t: ^testing.T) {
 	testing.expect_value(t, priority, "high")
 	testing.expect_value(t, source_kind, "script")
 	testing.expect(t, strings.contains(reason, "Quick rule"))
+
+	notifications, nerr := store.store_list_unread_notifications(&st, 10)
+	defer store.notification_rows_destroy(&notifications)
+	testing.expect_value(t, nerr, "")
+	if testing.expect_value(t, len(notifications), 1) {
+		testing.expect_value(t, notifications[0].rule_id, "Deploy-alerts")
+	}
+	if len(notifications) > 0 {
+		testing.expect_value(t, store.store_mark_notification_read(&st, notifications[0].id), "")
+		after, _ := store.store_list_unread_notifications(&st, 10)
+		defer store.notification_rows_destroy(&after)
+		testing.expect_value(t, len(after), 0)
+	}
 }
 
 @(test)

@@ -23,6 +23,7 @@ Stats :: struct {
 	pruned:     int,
 	rules_run:  int,
 	rules_matched: int,
+	notifications: int,
 	failed:     int,
 }
 
@@ -98,7 +99,7 @@ ingest_maildir :: proc(st: ^store.Store, account_id: i64, opts: Ingest_Options) 
 	}
 
 	for m in messages {
-		outcome, archived, warning, rules_run, rules_matched := ingest_one(st, account_id, opts, arc, archive_enabled, m)
+		outcome, archived, warning, rules_run, rules_matched, notifications := ingest_one(st, account_id, opts, arc, archive_enabled, m)
 		if len(warning) > 0 {
 			warnings = append_warning(warnings, warning)
 		}
@@ -110,6 +111,7 @@ ingest_maildir :: proc(st: ^store.Store, account_id: i64, opts: Ingest_Options) 
 		if archived do stats.archived += 1
 		stats.rules_run += rules_run
 		stats.rules_matched += rules_matched
+		stats.notifications += notifications
 	}
 
 	if archive_enabled {
@@ -131,30 +133,30 @@ ingest_one :: proc(
 	arc: archive.Archive,
 	archive_enabled: bool,
 	m: maildir.Maildir_Message,
-) -> (outcome: Ingest_Outcome, archived: bool, warning: string, rules_run: int, rules_matched: int) {
+) -> (outcome: Ingest_Outcome, archived: bool, warning: string, rules_run: int, rules_matched: int, notifications: int) {
 	sync_row, known, serr := store.store_sync_file_get(st, account_id, m.path)
-	if len(serr) > 0 do return .Failed, false, serr, 0, 0
+	if len(serr) > 0 do return .Failed, false, serr, 0, 0, 0
 	if known {
 		defer store.sync_file_row_destroy(&sync_row)
 		if len(sync_row.state) > 0 && sync_row.state == "archived" {
 			// Duplicate delivery after acknowledgement. The archive already has
 			// the bytes; clear the duplicate from the inbox.
 			if remove_err := os.remove(m.path); remove_err != nil {
-				return .Failed, false, fmt.aprintf("removing duplicate %s: %v", m.path, remove_err), 0, 0
+				return .Failed, false, fmt.aprintf("removing duplicate %s: %v", m.path, remove_err), 0, 0, 0
 			}
-			return .Duplicate, false, "", 0, 0
+			return .Duplicate, false, "", 0, 0, 0
 		}
 		// Commit succeeded but the archive move did not. Retry it now.
 		if archive_enabled {
 			ok, warning := archive_and_remove(st, account_id, arc, m.path, m.sha256)
-			return .Duplicate, ok, warning, 0, 0
+			return .Duplicate, ok, warning, 0, 0, 0
 		}
-		return .Duplicate, false, "", 0, 0
+		return .Duplicate, false, "", 0, 0, 0
 	}
 
 	raw, read_err := os.read_entire_file(m.path, context.allocator)
 	if read_err != nil {
-		return .Failed, false, fmt.aprintf("reading %s: %v", m.path, read_err), 0, 0
+		return .Failed, false, fmt.aprintf("reading %s: %v", m.path, read_err), 0, 0, 0
 	}
 	defer delete(raw)
 
@@ -164,13 +166,13 @@ ingest_one :: proc(
 	raw_path := fmt.tprintf("%s/%s.eml", opts.raw_dir, m.sha256)
 	if !os.exists(raw_path) {
 		if err := os.write_entire_file(raw_path, raw); err != nil {
-			return .Failed, false, fmt.aprintf("writing %s: %v", raw_path, err), 0, 0
+			return .Failed, false, fmt.aprintf("writing %s: %v", raw_path, err), 0, 0, 0
 		}
 	}
 
 	unread := m.folder == "new"
 	thread_id, terr := store.store_upsert_thread(st, account_id, parsed.subject, m.mtime, unread)
-	if len(terr) > 0 do return .Failed, false, terr, 0, 0
+	if len(terr) > 0 do return .Failed, false, terr, 0, 0, 0
 
 	from_json := address_json(parsed.from)
 	to_json := address_json(parsed.to)
@@ -199,10 +201,10 @@ ingest_one :: proc(
 	delete(to_json)
 	delete(cc_json)
 	delete(snippet)
-	if len(ierr) > 0 do return .Failed, false, ierr, 0, 0
-	if !inserted do return .Duplicate, false, "", 0, 0
+	if len(ierr) > 0 do return .Failed, false, ierr, 0, 0, 0
+	if !inserted do return .Duplicate, false, "", 0, 0, 0
 	if lerr := store.store_record_sync_file(st, account_id, msg_id, m.path, m.filename, m.size, m.mtime, m.sha256); len(lerr) > 0 {
-		return .Failed, false, lerr, 0, 0
+		return .Failed, false, lerr, 0, 0, 0
 	}
 
 	// Run ingest rules after the commit. Rule mutations never re-enter ingest,
@@ -213,7 +215,10 @@ ingest_one :: proc(
 	} else {
 		for &run in runs {
 			rules_run += 1
-			if run.matched do rules_matched += 1
+			if run.matched {
+				rules_matched += 1
+				if run.notify do notifications += 1
+			}
 			if len(run.error) > 0 {
 				warning = append_warning(warning, fmt.aprintf("rule %s: %s", run.rule_id, run.error))
 			}
@@ -223,9 +228,9 @@ ingest_one :: proc(
 
 	if archive_enabled {
 		ok, warning := archive_and_remove(st, account_id, arc, m.path, m.sha256)
-		return .Inserted, ok, warning, rules_run, rules_matched
+		return .Inserted, ok, warning, rules_run, rules_matched, notifications
 	}
-	return .Inserted, false, "", rules_run, rules_matched
+	return .Inserted, false, "", rules_run, rules_matched, notifications
 }
 
 archive_and_remove :: proc(

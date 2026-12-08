@@ -250,6 +250,14 @@ run_rule :: proc(st: ^store.Store, rule: store.Rule_Row, account_id, message_id:
 		}
 	}
 
+	// Persisted in-app notification for rule results that opt in. The unique
+	// key on (message_id, rule_id, title) dedupes re-runs.
+	if !dry_run && run.matched && run.notify {
+		title := len(rule.name) > 0 ? rule.name : "Rule matched"
+		body := len(run.reason) > 0 ? run.reason : message.subject
+		_, _ = store.store_add_notification(st, account_id, message_id, rule.id, title, body, time.to_unix_seconds(time.now()))
+	}
+
 	run.host_calls_json = mailhost.host_calls_json(&run.host)
 	if dry_run do return run, ""
 	undo_token := mailhost.host_undo_json(&run.host)

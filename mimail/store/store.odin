@@ -93,6 +93,10 @@ store_open :: proc(path: string) -> (store: Store, err: string) {
 		store_close(&store)
 		return {}, fmt.aprintf("applying schema: %s", e)
 	}
+	if e := db_exec(store.db, SCHEMA_V2); len(e) > 0 {
+		store_close(&store)
+		return {}, fmt.aprintf("applying schema v2: %s", e)
+	}
 	return store, ""
 }
 
@@ -1165,6 +1169,80 @@ store_update_rule_test :: proc(store: ^Store, id, summary, last_error: string) -
 	stmt_bind_text(stmt, 2, last_error)
 	stmt_bind_i64(stmt, 3, time_to_now())
 	stmt_bind_text(stmt, 4, id)
+	if rc := stmt_step(stmt); rc != SQLITE_DONE do return db_errmsg(store.db)
+	return ""
+}
+
+Notification_Row :: struct {
+	id:         i64,
+	account_id: i64,
+	message_id: i64,
+	rule_id:    string,
+	at:         i64,
+	title:      string,
+	body:       string,
+}
+
+notification_row_destroy :: proc(n: ^Notification_Row) {
+	delete(n.rule_id)
+	delete(n.title)
+	delete(n.body)
+	n^ = {}
+}
+
+notification_rows_destroy :: proc(rows: ^[]Notification_Row) {
+	for &row in rows^ do notification_row_destroy(&row)
+	delete(rows^)
+	rows^ = nil
+}
+
+store_add_notification :: proc(store: ^Store, account_id, message_id: i64, rule_id, title, body: string, at: i64) -> (id: i64, err: string) {
+	stmt, prep_err := stmt_prepare(store.db, `
+		INSERT OR IGNORE INTO notifications(account_id, message_id, rule_id, at, title, body)
+		VALUES (?, ?, ?, ?, ?, ?)`)
+	if len(prep_err) > 0 do return 0, prep_err
+	defer stmt_finalize(&stmt)
+	stmt_bind_i64(stmt, 1, account_id)
+	stmt_bind_i64(stmt, 2, message_id)
+	stmt_bind_text(stmt, 3, rule_id)
+	stmt_bind_i64(stmt, 4, at)
+	stmt_bind_text(stmt, 5, title)
+	stmt_bind_text(stmt, 6, body)
+	if rc := stmt_step(stmt); rc != SQLITE_DONE do return 0, db_errmsg(store.db)
+	if db_changes(store.db) == 0 do return 0, ""
+	return db_last_insert_rowid(store.db), ""
+}
+
+store_list_unread_notifications :: proc(store: ^Store, limit: int = 20) -> (rows: []Notification_Row, err: string) {
+	stmt, prep_err := stmt_prepare(store.db, `
+		SELECT id, account_id, COALESCE(message_id, 0), rule_id, at, title, body
+		FROM notifications WHERE read = 0 ORDER BY at DESC LIMIT ?`)
+	if len(prep_err) > 0 do return nil, prep_err
+	defer stmt_finalize(&stmt)
+	stmt_bind_i64(stmt, 1, i64(limit))
+	out := make([dynamic]Notification_Row, 0, 8)
+	for {
+		rc := stmt_step(stmt)
+		if rc == SQLITE_DONE do break
+		if rc != SQLITE_ROW do return nil, db_errmsg(store.db)
+		append(&out, Notification_Row{
+			id = stmt_column_i64(stmt, 0),
+			account_id = stmt_column_i64(stmt, 1),
+			message_id = stmt_column_i64(stmt, 2),
+			rule_id = stmt_column_text(stmt, 3),
+			at = stmt_column_i64(stmt, 4),
+			title = stmt_column_text(stmt, 5),
+			body = stmt_column_text(stmt, 6),
+		})
+	}
+	return out[:], ""
+}
+
+store_mark_notification_read :: proc(store: ^Store, id: i64) -> string {
+	stmt, err := stmt_prepare(store.db, `UPDATE notifications SET read = 1 WHERE id = ?`)
+	if len(err) > 0 do return err
+	defer stmt_finalize(&stmt)
+	stmt_bind_i64(stmt, 1, id)
 	if rc := stmt_step(stmt); rc != SQLITE_DONE do return db_errmsg(store.db)
 	return ""
 }

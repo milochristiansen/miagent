@@ -252,3 +252,21 @@ CREATE VIRTUAL TABLE IF NOT EXISTS message_fts USING fts5(
 
 PRAGMA user_version = 1;
 `
+
+// V2 adds persisted in-app notifications for rule results with notify=true.
+SCHEMA_V2 :: `
+CREATE TABLE IF NOT EXISTS notifications (
+  id         INTEGER PRIMARY KEY,
+  account_id INTEGER NOT NULL,
+  message_id INTEGER,
+  rule_id    TEXT,
+  at         INTEGER NOT NULL,
+  title      TEXT NOT NULL,
+  body       TEXT NOT NULL,
+  read       INTEGER NOT NULL DEFAULT 0,
+  UNIQUE(message_id, rule_id, title)
+);
+CREATE INDEX IF NOT EXISTS notifications_unread ON notifications(read, at DESC);
+
+PRAGMA user_version = 2;
+`

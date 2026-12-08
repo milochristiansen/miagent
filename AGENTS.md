@@ -170,7 +170,7 @@ mimail/           MiMail mail frontend (M1 shell) + planning handoff
   main.odin       three-pane inbox/ui shell over shared ui + markdown
   sqlite.c        minimal SQLite C shim (Odin has no stdlib binding)
   archive.c       zstd compression + flock shim for the archive
-  store/          package `store`: schema, SQLite, mail rows, FTS, agent events/undo tokens
+  store/          package `store`: schema, SQLite, mail rows, FTS, agent events/undo, notifications
   maildir/        package `maildir`: new/cur enumeration, stat, SHA-256
   mime/           package `mime`: tolerant headers/multipart/QP/base64/HTML-to-text
   ingest/         package `ingest`: Maildir -> MIME -> raw copy -> SQLite -> archive

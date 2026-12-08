@@ -70,7 +70,7 @@ test_ingest_maildir_commits_then_archives :: proc(t: ^testing.T) {
 		source = `const m = input;
 if (m.from.domain === "uptime.dev") {
   await mail.label(m.id, ["ops"]);
-  return { priority: "high", reason: "Deploy alert" };
+  return { priority: "high", reason: "Deploy alert", notify: true };
 }
 return null;`,
 		sort_order = 10, author = "user", enabled = true,
@@ -91,6 +91,7 @@ return null;`,
 	testing.expect_value(t, stats.archived, 2)
 	testing.expect_value(t, stats.rules_run, 2)
 	testing.expect_value(t, stats.rules_matched, 1)
+	testing.expect_value(t, stats.notifications, 1)
 	testing.expect_value(t, stats.failed, 0)
 
 	// Commit-then-archive removes the inbox originals and leaves compressed
