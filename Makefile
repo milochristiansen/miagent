@@ -84,7 +84,7 @@ $(CLI): $(HARNESS_LIB) $(wildcard src/cli/*.odin) $(wildcard src/termark/*.odin)
 # MiMail is the second frontend over shared/ui and shared/markdown. The store,
 # Maildir source, and agent host functions arrive in M1-M6; this target proves
 # the shared packages and links the same native shims as the desktop.
-$(MIMAIL): ensure-deps $(ARCHIVE) $(MIMAIL_LIB) $(wildcard mimail/*.odin) $(wildcard mimail/store/*.odin) $(SHARED_SRC)
+$(MIMAIL): ensure-deps $(ARCHIVE) $(MIMAIL_LIB) $(wildcard mimail/*.odin) $(wildcard mimail/*/*.odin) $(SHARED_SRC)
 	$(ODIN) build mimail -out:$@ -extra-linker-flags:"$(MIMAIL_LDFLAGS)"
 
 mimail: $(MIMAIL)
@@ -154,6 +154,9 @@ test: all test-install $(CODE_RUNTIME_LIB) $(MIMAIL_LIB)
 	$(ODIN) test shared/markdown -extra-linker-flags:"$(LDFLAGS)"
 	$(ODIN) test shared/turnview -extra-linker-flags:"$(LDFLAGS)"
 	$(ODIN) test mimail/store -extra-linker-flags:"-lsqlite3"
+	$(ODIN) test mimail/maildir
+	$(ODIN) test mimail/mime
+	$(ODIN) test mimail/ingest -extra-linker-flags:"-lsqlite3"
 	$(ODIN) test src/termark
 	$(ODIN) test src/harness -extra-linker-flags:"-lcurl -lz"
 	$(ODIN) test src -extra-linker-flags:"$(LDFLAGS)"

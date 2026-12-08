@@ -1,0 +1,79 @@
+package ingest
+
+import "core:fmt"
+import "core:os"
+import "core:testing"
+import store "../store"
+
+@(test)
+test_ingest_maildir_is_idempotent :: proc(t: ^testing.T) {
+	root := fmt.tprintf("/tmp/mimail-ingest-test-%d", os.get_pid())
+	raw_dir := fmt.tprintf("%s-raw", root)
+	os.remove_all(root)
+	os.remove_all(raw_dir)
+	defer os.remove_all(root)
+	defer os.remove_all(raw_dir)
+
+	_ = os.make_directory_all(fmt.tprintf("%s/new", root))
+	_ = os.make_directory_all(fmt.tprintf("%s/cur", root))
+
+	first := "From: Bilal <bilal@uptime.dev>\r\n" +
+		"To: Milo <milo@northstar.dev>\r\n" +
+		"Subject: Deploy failed\r\n" +
+		"Content-Type: text/plain; charset=utf-8\r\n" +
+		"\r\n" +
+		"The production deploy failed three times.\r\n"
+	second := "From: Sarah <sarah@northstar.dev>\r\n" +
+		"To: Milo <milo@northstar.dev>\r\n" +
+		"Subject: Lunch?\r\n" +
+		"Content-Type: text/plain; charset=utf-8\r\n" +
+		"\r\n" +
+		"Are you free for lunch today?\r\n"
+	if !testing.expectf(t, os.write_entire_file(fmt.tprintf("%s/new/deploy.eml", root), first) == nil, "write deploy") do return
+	if !testing.expectf(t, os.write_entire_file(fmt.tprintf("%s/cur/lunch.eml", root), second) == nil, "write lunch") do return
+
+	st, err := store.store_open(":memory:")
+	if !testing.expectf(t, len(err) == 0, "store: %s", err) do return
+	defer store.store_close(&st)
+	account, aerr := store.store_insert_account(&st, store.Account_Input{
+		address = "milo@northstar.dev",
+		display_name = "Milo",
+		domain = "northstar.dev",
+		color = "#81a2be",
+		inbox_path = root,
+		archive_path = "/tmp/archive",
+	})
+	if !testing.expectf(t, len(aerr) == 0, "account: %s", aerr) do return
+
+	stats, warnings := ingest_maildir(&st, account, root, raw_dir)
+	testing.expect_value(t, warnings, "")
+	testing.expect_value(t, stats.listed, 2)
+	testing.expect_value(t, stats.inserted, 2)
+	testing.expect_value(t, stats.duplicates, 0)
+	testing.expect_value(t, stats.failed, 0)
+
+	inbox, ierr := store.store_inbox(&st, account, 10)
+	defer store.message_rows_destroy(&inbox)
+	if !testing.expectf(t, len(ierr) == 0, "inbox: %s", ierr) do return
+	testing.expect_value(t, len(inbox), 2)
+
+	found, serr := store.store_search(&st, "deploy", 10)
+	defer store.message_rows_destroy(&found)
+	if !testing.expectf(t, len(serr) == 0, "search: %s", serr) do return
+	testing.expect_value(t, len(found), 1)
+	testing.expect_value(t, found[0].subject, "Deploy failed")
+	testing.expect(t, len(found[0].body_text) > 0)
+
+	// The raw copy is authoritative and content-addressed.
+	raw_entries, raw_err := os.read_all_directory_by_path(raw_dir, context.temp_allocator)
+	if testing.expectf(t, raw_err == nil, "reading raw dir: %v", raw_err) {
+		testing.expect_value(t, len(raw_entries), 2)
+		os.file_info_slice_delete(raw_entries, context.temp_allocator)
+	}
+
+	again, again_warnings := ingest_maildir(&st, account, root, raw_dir)
+	testing.expect_value(t, again_warnings, "")
+	testing.expect_value(t, again.listed, 2)
+	testing.expect_value(t, again.inserted, 0)
+	testing.expect_value(t, again.duplicates, 2)
+}

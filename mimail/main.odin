@@ -13,6 +13,7 @@ import glfw "vendor:glfw"
 import gl "vendor:OpenGL"
 import markdown "../shared/markdown"
 import ui "../shared/ui"
+import ingest "./ingest"
 import store "./store"
 
 WIN_W :: i32(1440)
@@ -583,14 +584,52 @@ main :: proc() {
 		} else {
 			app.store = st
 			app.store_ready = true
-			count, cerr := store.store_account_count(&app.store)
-			if len(cerr) == 0 && count == 0 {
-				if serr := seed_demo_store(&app.store); len(serr) > 0 {
-					fmt.eprintln("mimail seed:", serr)
-					delete(serr)
+			maildir_root := os.get_env("MIMAIL_MAILDIR", context.temp_allocator)
+			if len(maildir_root) > 0 {
+				address := os.get_env("MIMAIL_ADDRESS", context.temp_allocator)
+				if len(address) == 0 do address = "milo@northstar.dev"
+				display_name := os.get_env("MIMAIL_NAME", context.temp_allocator)
+				if len(display_name) == 0 do display_name = "Milo"
+				account, found, aerr := store.store_account_id_by_address(&app.store, address)
+				if len(aerr) > 0 {
+					fmt.eprintln("mimail account:", aerr)
+					delete(aerr)
+				} else {
+					if !found {
+						account, aerr = store.store_insert_account(&app.store, store.Account_Input{
+							address = address,
+							display_name = display_name,
+							domain = "local",
+							color = "#81a2be",
+							inbox_path = maildir_root,
+							archive_path = fmt.tprintf("%s/archive", data_dir),
+						})
+						if len(aerr) > 0 {
+							fmt.eprintln("mimail account:", aerr)
+							delete(aerr)
+						}
+					}
+					if account > 0 {
+						raw_dir := fmt.tprintf("%s/raw", data_dir)
+						stats, warnings := ingest.ingest_maildir(&app.store, account, maildir_root, raw_dir)
+						fmt.printf("mimail ingest: %d listed, %d inserted, %d duplicates, %d failed\n",
+							stats.listed, stats.inserted, stats.duplicates, stats.failed)
+						if len(warnings) > 0 {
+							fmt.eprintln("mimail ingest warnings:", warnings)
+							delete(warnings)
+						}
+					}
 				}
 			} else {
-				delete(cerr)
+				count, cerr := store.store_account_count(&app.store)
+				if len(cerr) == 0 && count == 0 {
+					if serr := seed_demo_store(&app.store); len(serr) > 0 {
+						fmt.eprintln("mimail seed:", serr)
+						delete(serr)
+					}
+				} else {
+					delete(cerr)
+				}
 			}
 		}
 	}

@@ -39,6 +39,10 @@ Message_Input :: struct {
 	received_at: i64,
 	snippet:     string,
 	body_text:   string,
+	body_html:   string,
+	has_html:    bool,
+	has_attachments: bool,
+	parse_error: string,
 	from_text:   string, // FTS-only projection of the sender list
 	to_text_:    string, // FTS-only projection of the recipient list
 	is_read:     bool,
@@ -121,8 +125,9 @@ store_insert_message :: proc(store: ^Store, input: Message_Input) -> (id: i64, i
 	stmt, prep_err := stmt_prepare(store.db, `
 		INSERT OR IGNORE INTO messages
 			(account_id, thread_id, raw_sha256, raw_path, subject, from_json,
-			 to_json, received_at, snippet, body_text, is_read)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+			 to_json, received_at, snippet, body_text, body_html, has_html,
+			 has_attachments, parse_error, is_read)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
 	if len(prep_err) > 0 do return 0, false, prep_err
 	defer stmt_finalize(&stmt)
 
@@ -136,7 +141,11 @@ store_insert_message :: proc(store: ^Store, input: Message_Input) -> (id: i64, i
 	stmt_bind_i64(stmt, 8, input.received_at)
 	stmt_bind_text(stmt, 9, input.snippet)
 	stmt_bind_text(stmt, 10, input.body_text)
-	stmt_bind_i64(stmt, 11, input.is_read ? 1 : 0)
+	stmt_bind_text(stmt, 11, input.body_html)
+	stmt_bind_i64(stmt, 12, input.has_html ? 1 : 0)
+	stmt_bind_i64(stmt, 13, input.has_attachments ? 1 : 0)
+	stmt_bind_text(stmt, 14, input.parse_error)
+	stmt_bind_i64(stmt, 15, input.is_read ? 1 : 0)
 	if rc := stmt_step(stmt); rc != SQLITE_DONE {
 		return 0, false, db_errmsg(store.db)
 	}
@@ -258,6 +267,17 @@ store_account_count :: proc(store: ^Store) -> (count: i64, err: string) {
 	return stmt_column_i64(stmt, 0), ""
 }
 
+store_account_id_by_address :: proc(store: ^Store, address: string) -> (id: i64, found: bool, err: string) {
+	stmt, prep_err := stmt_prepare(store.db, `SELECT id FROM accounts WHERE address = ? LIMIT 1`)
+	if len(prep_err) > 0 do return 0, false, prep_err
+	defer stmt_finalize(&stmt)
+	stmt_bind_text(stmt, 1, address)
+	rc := stmt_step(stmt)
+	if rc == SQLITE_ROW do return stmt_column_i64(stmt, 0), true, ""
+	if rc != SQLITE_DONE do return 0, false, db_errmsg(store.db)
+	return 0, false, ""
+}
+
 store_first_account :: proc(store: ^Store) -> (id: i64, err: string) {
 	stmt, prep_err := stmt_prepare(store.db, `SELECT id FROM accounts ORDER BY id LIMIT 1`)
 	if len(prep_err) > 0 do return 0, prep_err
@@ -268,6 +288,90 @@ store_first_account :: proc(store: ^Store) -> (id: i64, err: string) {
 		return 0, db_errmsg(store.db)
 	}
 	return 0, "no account"
+}
+
+// store_upsert_thread finds an existing thread by normalized subject within an
+// account and updates its counters, or creates a new one.
+store_upsert_thread :: proc(store: ^Store, account_id: i64, subject_norm: string, received_at: i64, unread: bool) -> (id: i64, err: string) {
+	norm := strings.to_lower(strings.trim_space(subject_norm))
+	defer delete(norm)
+	stmt, prep_err := stmt_prepare(store.db, `
+		SELECT id FROM threads WHERE account_id = ? AND subject_norm = ? ORDER BY id LIMIT 1`)
+	if len(prep_err) > 0 do return 0, prep_err
+	stmt_bind_i64(stmt, 1, account_id)
+	stmt_bind_text(stmt, 2, norm)
+	rc := stmt_step(stmt)
+	if rc == SQLITE_ROW {
+		id = stmt_column_i64(stmt, 0)
+		stmt_finalize(&stmt)
+		update, uerr := stmt_prepare(store.db, `
+			UPDATE threads SET
+				last_message_at = MAX(last_message_at, ?),
+				message_count = message_count + 1,
+				unread_count = unread_count + ?
+			WHERE id = ?`)
+		if len(uerr) > 0 do return id, uerr
+		stmt_bind_i64(update, 1, received_at)
+		stmt_bind_i64(update, 2, unread ? 1 : 0)
+		stmt_bind_i64(update, 3, id)
+		if urc := stmt_step(update); urc != SQLITE_DONE {
+			stmt_finalize(&update)
+			return id, db_errmsg(store.db)
+		}
+		stmt_finalize(&update)
+		return id, ""
+	}
+	stmt_finalize(&stmt)
+	if rc != SQLITE_DONE do return 0, db_errmsg(store.db)
+	return store_insert_thread(store, Thread_Input{
+		account_id = account_id,
+		subject_norm = norm,
+		last_message_at = received_at,
+		message_count = 1,
+		unread_count = unread ? 1 : 0,
+	})
+}
+
+store_sync_file_known :: proc(store: ^Store, account_id: i64, server_path, sha256: string) -> (known: bool, err: string) {
+	stmt, prep_err := stmt_prepare(store.db, `
+		SELECT 1 FROM sync_files
+		WHERE account_id = ? AND server_path = ? AND sha256 = ? LIMIT 1`)
+	if len(prep_err) > 0 do return false, prep_err
+	defer stmt_finalize(&stmt)
+	stmt_bind_i64(stmt, 1, account_id)
+	stmt_bind_text(stmt, 2, server_path)
+	stmt_bind_text(stmt, 3, sha256)
+	rc := stmt_step(stmt)
+	if rc == SQLITE_ROW do return true, ""
+	if rc != SQLITE_DONE do return false, db_errmsg(store.db)
+	return false, ""
+}
+
+store_record_sync_file :: proc(store: ^Store, account_id, message_id: i64, server_path, filename: string, size, mtime: i64, sha256: string) -> string {
+	stmt, err := stmt_prepare(store.db, `
+		INSERT INTO sync_files
+			(account_id, server_path, filename, size_bytes, mtime, sha256,
+			 state, message_id, first_seen_at)
+		VALUES (?, ?, ?, ?, ?, ?, 'committed', ?, ?)
+		ON CONFLICT(account_id, server_path) DO UPDATE SET
+			filename = excluded.filename,
+			size_bytes = excluded.size_bytes,
+			mtime = excluded.mtime,
+			sha256 = excluded.sha256,
+			state = excluded.state,
+			message_id = excluded.message_id`)
+	if len(err) > 0 do return err
+	defer stmt_finalize(&stmt)
+	stmt_bind_i64(stmt, 1, account_id)
+	stmt_bind_text(stmt, 2, server_path)
+	stmt_bind_text(stmt, 3, filename)
+	stmt_bind_i64(stmt, 4, size)
+	stmt_bind_i64(stmt, 5, mtime)
+	stmt_bind_text(stmt, 6, sha256)
+	stmt_bind_i64(stmt, 7, message_id)
+	stmt_bind_i64(stmt, 8, mtime)
+	if rc := stmt_step(stmt); rc != SQLITE_DONE do return db_errmsg(store.db)
+	return ""
 }
 
 message_row_destroy :: proc(row: ^Message_Row) {
