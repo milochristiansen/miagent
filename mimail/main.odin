@@ -3,13 +3,17 @@
 // Maildir source, and agent host functions land in later milestones.
 package main
 
+import "core:encoding/json"
 import "core:fmt"
 import "core:math"
 import "core:os"
+import "core:strings"
+import "core:time"
 import glfw "vendor:glfw"
 import gl "vendor:OpenGL"
 import markdown "../shared/markdown"
 import ui "../shared/ui"
+import store "./store"
 
 WIN_W :: i32(1440)
 WIN_H :: i32(900)
@@ -41,7 +45,7 @@ NAV := [?]Nav_Item{
 	{.Activity, "Activity"},
 }
 
-Message :: struct {
+Ui_Message :: struct {
 	sender:  string,
 	address: string,
 	subject: string,
@@ -51,7 +55,7 @@ Message :: struct {
 	unread:  bool,
 }
 
-MESSAGES := [?]Message{
+DEMO_MESSAGES := [?]Ui_Message{
 	{
 		sender = "Sarah Chen",
 		address = "sarah@northstar.dev",
@@ -111,14 +115,150 @@ CI: green. Approvals: 2.
 }
 
 Mimail_App :: struct {
-	th:       ui.Theme,
-	f:        ui.Fonts,
-	width:    f32,
-	height:   f32,
-	dt:       f32,
-	mouse:    ui.ImVec2,
-	view:     View,
-	selected: int,
+	th:          ui.Theme,
+	f:           ui.Fonts,
+	width:       f32,
+	height:      f32,
+	dt:          f32,
+	mouse:       ui.ImVec2,
+	view:        View,
+	selected:    int,
+	messages:    [dynamic]Ui_Message,
+	store:       store.Store,
+	store_ready: bool,
+}
+
+ui_message_clone :: proc(m: Ui_Message) -> Ui_Message {
+	return Ui_Message{
+		sender = strings.clone(m.sender),
+		address = strings.clone(m.address),
+		subject = strings.clone(m.subject),
+		snippet = strings.clone(m.snippet),
+		body = strings.clone(m.body),
+		time = strings.clone(m.time),
+		unread = m.unread,
+	}
+}
+
+ui_message_destroy :: proc(m: ^Ui_Message) {
+	delete(m.sender)
+	delete(m.address)
+	delete(m.subject)
+	delete(m.snippet)
+	delete(m.body)
+	delete(m.time)
+	m^ = {}
+}
+
+app_messages_destroy :: proc(app: ^Mimail_App) {
+	for &m in app.messages do ui_message_destroy(&m)
+	delete(app.messages)
+	app.messages = nil
+}
+
+parse_sender :: proc(from_json: string) -> (name, address: string) {
+	name = strings.clone("Unknown")
+	address = strings.clone("")
+	v, err := json.parse_string(from_json)
+	if err != nil do return
+	defer json.destroy_value(v)
+	if arr, ok := v.(json.Array); ok && len(arr) > 0 {
+		if obj, obj_ok := arr[0].(json.Object); obj_ok {
+			if n, nok := obj["name"].(string); nok && len(n) > 0 {
+				delete(name)
+				name = strings.clone(n)
+			}
+			if a, aok := obj["address"].(string); aok {
+				address = strings.clone(a)
+			}
+		}
+	}
+	return
+}
+
+format_mail_time :: proc(unix_seconds: i64) -> string {
+	dt, ok := time.time_to_datetime(time.unix(unix_seconds, 0))
+	if !ok do return strings.clone("")
+	return fmt.aprintf("%02d:%02d", dt.hour, dt.minute)
+}
+
+seed_demo_store :: proc(st: ^store.Store) -> string {
+	account, err := store.store_insert_account(st, store.Account_Input{
+		address = "milo@northstar.dev",
+		display_name = "Milo",
+		domain = "northstar.dev",
+		color = "#81a2be",
+		inbox_path = "/tmp/mimail-demo/Inbox",
+		archive_path = "/tmp/mimail-demo/archive",
+	})
+	if len(err) > 0 do return err
+
+	to_json := `[{"name":"Milo","address":"milo@northstar.dev"}]`
+	now := time.to_unix_seconds(time.now())
+	for msg, i in DEMO_MESSAGES {
+		from_json := strings.concatenate({`[{"name":"`, msg.sender, `","address":"`, msg.address, `"}]`})
+		thread, terr := store.store_insert_thread(st, store.Thread_Input{
+			account_id = account,
+			subject_norm = msg.subject,
+			last_message_at = now - i64(i) * 3600,
+			message_count = 1,
+			unread_count = msg.unread ? 1 : 0,
+		})
+		if len(terr) > 0 do return terr
+		_, _, merr := store.store_insert_message(st, store.Message_Input{
+			account_id = account,
+			thread_id = thread,
+			raw_sha256 = fmt.tprintf("demo-%d", i),
+			raw_path = fmt.tprintf("/tmp/mimail-demo/raw/demo-%d.eml", i),
+			subject = msg.subject,
+			from_json = from_json,
+			to_json = to_json,
+			received_at = now - i64(i) * 3600,
+			snippet = msg.snippet,
+			body_text = msg.body,
+			from_text = fmt.tprintf("%s %s", msg.sender, msg.address),
+			to_text_ = "Milo milo@northstar.dev",
+			is_read = !msg.unread,
+		})
+		delete(from_json)
+		if len(merr) > 0 do return merr
+	}
+	return ""
+}
+
+load_messages :: proc(app: ^Mimail_App) {
+	app.messages = make([dynamic]Ui_Message, 0, 8)
+	if app.store_ready {
+		account, aerr := store.store_first_account(&app.store)
+		if len(aerr) > 0 {
+			delete(aerr)
+		} else {
+			rows, ierr := store.store_inbox(&app.store, account, 100)
+			defer store.message_rows_destroy(&rows)
+			if len(ierr) == 0 {
+				for row in rows {
+					// Take ownership of the row projections directly; the rows
+					// themselves are freed by message_rows_destroy below.
+					name, address := parse_sender(row.from_json)
+					append(&app.messages, Ui_Message{
+						sender = name,
+						address = address,
+						subject = strings.clone(row.subject),
+						snippet = strings.clone(row.snippet),
+						body = strings.clone(row.body_text),
+						time = format_mail_time(row.received_at),
+						unread = !row.is_read,
+					})
+				}
+			} else {
+				fmt.eprintln("mimail inbox:", ierr)
+				delete(ierr)
+			}
+		}
+	}
+	if len(app.messages) == 0 {
+		for msg in DEMO_MESSAGES do append(&app.messages, ui_message_clone(msg))
+	}
 }
 
 capture :: proc(w, h: i32, path: string) {
@@ -220,7 +360,10 @@ draw_message_list :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 	case .Mail: title = "Inbox"
 	}
 	ui.text_font(list, f.ui, 20, x + 20, 20, th.fg, title)
-	ui.text_font(list, f.ui, SMALL_PX, x + 20, 50, th.fg_faint, "2 unread · 3 in view")
+	unread := 0
+	for msg in app.messages do if msg.unread do unread += 1
+	ui.text_font(list, f.ui, SMALL_PX, x + 20, 50, th.fg_faint,
+		fmt.tprintf("%d unread · %d in view", unread, len(app.messages)))
 
 	// Search field.
 	search := ui.rect(x + 20, 76, LIST_W - 40, 30)
@@ -229,7 +372,7 @@ draw_message_list :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 	ui.text_font(list, f.ui, 12.5, search.x + 28, search.y + 8, th.fg_faint, "Search mail")
 
 	y := f32(124)
-	for msg, i in MESSAGES {
+	for msg, i in app.messages {
 		row := ui.rect(x, y, LIST_W, 86)
 		if ui.hit(ui.zstr(fmt.tprintf("##msg-%d", i)), row) {
 			app.selected = i
@@ -252,6 +395,9 @@ draw_message_list :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 		ui.rule(list, row.x + 18, row.x + LIST_W - 18, row.y + 85, th.border_soft)
 		y += 86
 	}
+	if len(app.messages) == 0 {
+		ui.text_font(list, f.ui, 13, x + 20, 150, th.fg_faint, "No mail yet.")
+	}
 }
 
 draw_reader :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
@@ -262,7 +408,11 @@ draw_reader :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 	h := app.height
 	ui.panel(list, ui.rect(x, 0, w, h), th.bg_panel, 0)
 
-	msg := &MESSAGES[clamp(app.selected, 0, len(MESSAGES) - 1)]
+	if len(app.messages) == 0 {
+		ui.text_font(list, f.ui, 20, x + 32, 72, th.fg, "No message selected")
+		return
+	}
+	msg := &app.messages[clamp(app.selected, 0, len(app.messages) - 1)]
 
 	// Toolbar.
 	tb_y := f32(14)
@@ -285,7 +435,7 @@ draw_reader :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 	// Sender row.
 	avatar := ui.rect(x + 32, 112, 34, 34)
 	ui.panel(list, avatar, ui.mix(th.accent, th.bg, 0.55), 17)
-	initials := msg.sender[:1]
+	initials := len(msg.sender) > 0 ? msg.sender[:1] : "?"
 	iw, ih := ui.measure(f.ui, 13, initials)
 	ui.text_font(list, f.ui, 13, avatar.x + (avatar.w - iw) * 0.5, avatar.y + (avatar.h - ih) * 0.5 - 1, th.fg, initials)
 
@@ -413,6 +563,41 @@ main :: proc() {
 		f = ui.Fonts{ui = ui_font, mono = mono, ui_size = ui_px, mono_size = mono_px},
 		view = .Mail,
 		selected = 0,
+	}
+
+	// Mail state is separate from MiAgent's sessions. MIMAIL_DATA_DIR is a
+	// development override; the default follows the plan.
+	data_dir := os.get_env("MIMAIL_DATA_DIR", context.temp_allocator)
+	if len(data_dir) == 0 {
+		home, _ := os.user_home_dir(context.temp_allocator)
+		data_dir = fmt.tprintf("%s/.local/share/mimail", home)
+	}
+	if err := os.make_directory_all(data_dir); err != nil {
+		fmt.eprintln("mimail data dir:", err)
+	} else {
+		db_path := fmt.tprintf("%s/mimail.db", data_dir)
+		st, sterr := store.store_open(db_path)
+		if len(sterr) > 0 {
+			fmt.eprintln("mimail store:", sterr)
+			delete(sterr)
+		} else {
+			app.store = st
+			app.store_ready = true
+			count, cerr := store.store_account_count(&app.store)
+			if len(cerr) == 0 && count == 0 {
+				if serr := seed_demo_store(&app.store); len(serr) > 0 {
+					fmt.eprintln("mimail seed:", serr)
+					delete(serr)
+				}
+			} else {
+				delete(cerr)
+			}
+		}
+	}
+	load_messages(&app)
+	defer {
+		app_messages_destroy(&app)
+		if app.store_ready do store.store_close(&app.store)
 	}
 
 	shot := os.get_env("MIMAIL_SCREENSHOT", context.allocator)

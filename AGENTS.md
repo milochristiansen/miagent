@@ -18,7 +18,7 @@ MIAGENT_PROMPT='summarize this project' ./build/miagent-desktop
 Render the MiMail skeleton to a PPM and exit:
 
 ```sh
-MIMAIL_SCREENSHOT=/tmp/mimail.ppm ./build/mimail
+MIMAIL_DATA_DIR=/tmp/mimail-data MIMAIL_SCREENSHOT=/tmp/mimail.ppm ./build/mimail
 magick /tmp/mimail.ppm /tmp/mimail.png
 ```
 
@@ -151,6 +151,8 @@ code-runtime/     in-process psychoscript runtime shared with MiMail
   tests/          runtime tests (promoted from the validated spike)
 mimail/           MiMail mail frontend (M1 shell) + planning handoff
   main.odin       three-pane inbox/ui shell over shared ui + markdown
+  sqlite.c        minimal SQLite C shim (Odin has no stdlib binding)
+  store/          package `store`: schema, SQLite, accounts/threads/messages/FTS
   PLAN.md         product/technical plan
   DECISIONS.md    decision log
   MIGRATION.md    target layout and phased move checklist

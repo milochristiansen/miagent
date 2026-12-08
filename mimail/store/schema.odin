@@ -1,0 +1,254 @@
+// MiMail's local schema. Raw mail is authoritative; parsed rows are derived
+// and can be rebuilt. See mimail/PLAN.md section 5 for the rationale.
+package store
+
+SCHEMA_VERSION :: 1
+
+SCHEMA_V1 :: `
+PRAGMA journal_mode = WAL;
+PRAGMA foreign_keys = ON;
+
+CREATE TABLE IF NOT EXISTS accounts (
+  id                     INTEGER PRIMARY KEY,
+  address                TEXT NOT NULL UNIQUE,
+  display_name           TEXT NOT NULL,
+  domain                 TEXT NOT NULL,
+  color                  TEXT NOT NULL,
+  source                 TEXT NOT NULL DEFAULT 'local',
+  ssh_host               TEXT,
+  ssh_user               TEXT,
+  inbox_path             TEXT NOT NULL,
+  archive_path           TEXT NOT NULL,
+  scan_new               INTEGER NOT NULL DEFAULT 1,
+  scan_cur               INTEGER NOT NULL DEFAULT 1,
+  archive_max_bytes      INTEGER NOT NULL,
+  archive_min_free_bytes INTEGER NOT NULL,
+  enabled                INTEGER NOT NULL DEFAULT 1,
+  last_sync_at           INTEGER,
+  last_error             TEXT
+);
+
+CREATE TABLE IF NOT EXISTS identities (
+  id             INTEGER PRIMARY KEY,
+  account_id     INTEGER REFERENCES accounts(id),
+  address        TEXT NOT NULL,
+  display_name   TEXT NOT NULL,
+  smtp2go_key_id TEXT,
+  signature_md   TEXT
+);
+
+CREATE TABLE IF NOT EXISTS threads (
+  id              INTEGER PRIMARY KEY,
+  account_id      INTEGER NOT NULL REFERENCES accounts(id),
+  subject_norm    TEXT NOT NULL,
+  last_message_at INTEGER NOT NULL,
+  message_count   INTEGER NOT NULL DEFAULT 0,
+  unread_count    INTEGER NOT NULL DEFAULT 0,
+  priority        TEXT,
+  category        TEXT,
+  needs_action    INTEGER NOT NULL DEFAULT 0,
+  muted           INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS messages (
+  id              INTEGER PRIMARY KEY,
+  account_id      INTEGER NOT NULL REFERENCES accounts(id),
+  thread_id       INTEGER REFERENCES threads(id),
+  raw_sha256      TEXT NOT NULL,
+  raw_path        TEXT NOT NULL,
+  server_path     TEXT,
+  archived_path   TEXT,
+  message_id      TEXT,
+  in_reply_to     TEXT,
+  references_     TEXT,
+  subject         TEXT NOT NULL,
+  from_json       TEXT NOT NULL,
+  to_json         TEXT NOT NULL,
+  cc_json         TEXT,
+  sent_at         INTEGER,
+  received_at     INTEGER NOT NULL,
+  size_bytes      INTEGER,
+  snippet         TEXT,
+  body_text       TEXT,
+  body_html       TEXT,
+  has_html        INTEGER NOT NULL DEFAULT 0,
+  parse_error     TEXT,
+  has_attachments INTEGER NOT NULL DEFAULT 0,
+  is_read         INTEGER NOT NULL DEFAULT 0,
+  is_starred      INTEGER NOT NULL DEFAULT 0,
+  is_archived     INTEGER NOT NULL DEFAULT 0,
+  is_trashed      INTEGER NOT NULL DEFAULT 0,
+  trashed_at      INTEGER,
+  UNIQUE(account_id, raw_sha256)
+);
+CREATE INDEX IF NOT EXISTS messages_thread ON messages(thread_id, received_at);
+CREATE INDEX IF NOT EXISTS messages_inbox ON messages(account_id, is_archived, is_trashed, received_at DESC);
+
+CREATE TABLE IF NOT EXISTS sync_files (
+  id            INTEGER PRIMARY KEY,
+  account_id    INTEGER NOT NULL REFERENCES accounts(id),
+  server_path   TEXT NOT NULL,
+  filename      TEXT NOT NULL,
+  size_bytes    INTEGER NOT NULL,
+  mtime         INTEGER NOT NULL,
+  sha256        TEXT NOT NULL,
+  state         TEXT NOT NULL,
+  message_id    INTEGER REFERENCES messages(id),
+  first_seen_at INTEGER NOT NULL,
+  archived_at   INTEGER,
+  archived_path TEXT,
+  error         TEXT,
+  UNIQUE(account_id, server_path)
+);
+CREATE INDEX IF NOT EXISTS sync_files_hash ON sync_files(account_id, sha256);
+
+CREATE TABLE IF NOT EXISTS attachments (
+  id         INTEGER PRIMARY KEY,
+  message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+  sha256     TEXT NOT NULL,
+  filename   TEXT NOT NULL,
+  mime       TEXT NOT NULL,
+  size_bytes INTEGER NOT NULL,
+  is_inline  INTEGER NOT NULL DEFAULT 0,
+  blob_path  TEXT
+);
+
+CREATE TABLE IF NOT EXISTS labels (id INTEGER PRIMARY KEY, name TEXT UNIQUE, color TEXT);
+CREATE TABLE IF NOT EXISTS message_labels (
+  message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+  label_id   INTEGER NOT NULL REFERENCES labels(id),
+  PRIMARY KEY(message_id, label_id)
+);
+
+CREATE TABLE IF NOT EXISTS rules (
+  id           TEXT PRIMARY KEY,
+  name         TEXT NOT NULL,
+  engine       TEXT NOT NULL,
+  trigger      TEXT NOT NULL DEFAULT 'ingest',
+  runtime      TEXT NOT NULL DEFAULT 'psychoscript',
+  capabilities TEXT,
+  enabled      INTEGER NOT NULL DEFAULT 1,
+  sort_order   INTEGER NOT NULL,
+  authority    TEXT NOT NULL,
+  definition   TEXT,
+  source       TEXT,
+  version      INTEGER NOT NULL DEFAULT 1,
+  author       TEXT NOT NULL,
+  test_summary TEXT,
+  last_error   TEXT,
+  created_at   INTEGER NOT NULL,
+  updated_at   INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS drafts (
+  id          INTEGER PRIMARY KEY,
+  account_id  INTEGER NOT NULL REFERENCES accounts(id),
+  thread_id   INTEGER REFERENCES threads(id),
+  in_reply_to TEXT,
+  to_json     TEXT,
+  cc_json     TEXT,
+  subject     TEXT,
+  body_text   TEXT NOT NULL,
+  body_html   TEXT,
+  created_by  TEXT NOT NULL,
+  status      TEXT NOT NULL,
+  created_at  INTEGER NOT NULL,
+  updated_at  INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS decisions (
+  message_id     INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+  priority       TEXT NOT NULL,
+  category       TEXT,
+  needs_action   INTEGER NOT NULL DEFAULT 0,
+  deadline_at    INTEGER,
+  summary        TEXT,
+  reason         TEXT,
+  confidence     REAL,
+  source         TEXT NOT NULL,
+  rule_ids       TEXT,
+  model_rules    TEXT,
+  model          TEXT,
+  prompt_version INTEGER,
+  input_hash     TEXT NOT NULL,
+  decided_at     INTEGER NOT NULL,
+  user_locked    INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS briefs (
+  id           INTEGER PRIMARY KEY,
+  local_date   TEXT NOT NULL,
+  scope        TEXT NOT NULL,
+  body_md      TEXT NOT NULL,
+  model        TEXT,
+  input_hash   TEXT NOT NULL,
+  generated_at INTEGER NOT NULL,
+  UNIQUE(local_date, scope)
+);
+
+CREATE TABLE IF NOT EXISTS outbox (
+  id               INTEGER PRIMARY KEY,
+  identity_id      INTEGER NOT NULL REFERENCES identities(id),
+  to_json          TEXT NOT NULL,
+  cc_json          TEXT,
+  bcc_json         TEXT,
+  subject          TEXT NOT NULL,
+  body_text        TEXT NOT NULL,
+  body_html        TEXT,
+  in_reply_to      TEXT,
+  references_      TEXT,
+  message_id       TEXT NOT NULL,
+  attachments_json TEXT,
+  status           TEXT NOT NULL,
+  attempts         INTEGER NOT NULL DEFAULT 0,
+  last_error       TEXT,
+  provider_id      TEXT,
+  created_at       INTEGER NOT NULL,
+  sent_at          INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS agent_sessions (
+  id INTEGER PRIMARY KEY,
+  title TEXT,
+  model TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS agent_events (
+  id            INTEGER PRIMARY KEY,
+  session_id    INTEGER REFERENCES agent_sessions(id),
+  at            INTEGER NOT NULL,
+  kind          TEXT NOT NULL,
+  trigger       TEXT NOT NULL DEFAULT 'agent',
+  rule_id       TEXT REFERENCES rules(id),
+  run_id        TEXT,
+  tool          TEXT,
+  source        TEXT,
+  args_json     TEXT,
+  result_json   TEXT,
+  host_calls_json TEXT,
+  undo_token    TEXT,
+  confirmed_by  TEXT,
+  content_sha256 TEXT
+);
+
+CREATE TABLE IF NOT EXISTS sync_log (
+  id          INTEGER PRIMARY KEY,
+  account_id  INTEGER NOT NULL,
+  started_at  INTEGER NOT NULL,
+  finished_at INTEGER,
+  listed      INTEGER DEFAULT 0,
+  fetched     INTEGER DEFAULT 0,
+  archived    INTEGER DEFAULT 0,
+  pruned      INTEGER DEFAULT 0,
+  error       TEXT
+);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS message_fts USING fts5(
+  subject, body_text, from_text, to_text,
+  content='', tokenize='unicode61'
+);
+
+PRAGMA user_version = 1;
+`

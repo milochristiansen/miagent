@@ -40,6 +40,9 @@ MCP_BRIDGE := $(BUILD)/miagent-mcp
 MCP_HOST := $(BUILD)/miagent-mcp-host
 CLI := $(BUILD)/miagent
 MIMAIL := $(BUILD)/mimail
+MIMAIL_SHIMS := $(BUILD)/sqlite.o
+MIMAIL_LIB := $(BUILD)/libmimail.a
+MIMAIL_LDFLAGS := $(LDFLAGS) -lsqlite3
 CODE_RUNTIME_DIR := code-runtime
 CODE_RUNTIME_LIB := $(CODE_RUNTIME_DIR)/lib/libps_runtime.a
 CODE_RUNTIME_SRC := $(wildcard $(CODE_RUNTIME_DIR)/src/*.rs) $(CODE_RUNTIME_DIR)/Cargo.toml $(CODE_RUNTIME_DIR)/Cargo.lock $(CODE_RUNTIME_DIR)/rust-toolchain.toml
@@ -81,12 +84,19 @@ $(CLI): $(HARNESS_LIB) $(wildcard src/cli/*.odin) $(wildcard src/termark/*.odin)
 # MiMail is the second frontend over shared/ui and shared/markdown. The store,
 # Maildir source, and agent host functions arrive in M1-M6; this target proves
 # the shared packages and links the same native shims as the desktop.
-$(MIMAIL): ensure-deps $(ARCHIVE) $(wildcard mimail/*.odin) $(SHARED_SRC)
-	$(ODIN) build mimail -out:$@ -extra-linker-flags:"$(LDFLAGS)"
+$(MIMAIL): ensure-deps $(ARCHIVE) $(MIMAIL_LIB) $(wildcard mimail/*.odin) $(wildcard mimail/store/*.odin) $(SHARED_SRC)
+	$(ODIN) build mimail -out:$@ -extra-linker-flags:"$(MIMAIL_LDFLAGS)"
 
 mimail: $(MIMAIL)
 
 cli: $(CLI)
+
+$(BUILD)/sqlite.o: mimail/sqlite.c | $(BUILD)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(MIMAIL_LIB): $(MIMAIL_SHIMS) | $(BUILD)
+	rm -f $@
+	ar rcs $@ $(MIMAIL_SHIMS)
 
 $(BUILD)/bridge.o: src/bridge.c $(CIMGUI_HEADERS) | $(BUILD)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
@@ -138,11 +148,12 @@ $(BUILD):
 run: all
 	./$(BUILD)/miagent-desktop
 
-test: all test-install $(CODE_RUNTIME_LIB)
+test: all test-install $(CODE_RUNTIME_LIB) $(MIMAIL_LIB)
 	$(ODIN) test code-runtime/odin -extra-linker-flags:"-lpthread -ldl -lm"
 	$(ODIN) test shared/ui -extra-linker-flags:"$(LDFLAGS)"
 	$(ODIN) test shared/markdown -extra-linker-flags:"$(LDFLAGS)"
 	$(ODIN) test shared/turnview -extra-linker-flags:"$(LDFLAGS)"
+	$(ODIN) test mimail/store -extra-linker-flags:"-lsqlite3"
 	$(ODIN) test src/termark
 	$(ODIN) test src/harness -extra-linker-flags:"-lcurl -lz"
 	$(ODIN) test src -extra-linker-flags:"$(LDFLAGS)"
