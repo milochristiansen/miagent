@@ -573,9 +573,13 @@ main :: proc() {
 		home, _ := os.user_home_dir(context.temp_allocator)
 		data_dir = fmt.tprintf("%s/.local/share/mimail", home)
 	}
-	if err := os.make_directory_all(data_dir); err != nil {
-		fmt.eprintln("mimail data dir:", err)
-	} else {
+	if !os.exists(data_dir) {
+		if err := os.make_directory_all(data_dir); err != nil {
+			fmt.eprintln("mimail data dir:", err)
+			data_dir = ""
+		}
+	}
+	if len(data_dir) > 0 {
 		db_path := fmt.tprintf("%s/mimail.db", data_dir)
 		st, sterr := store.store_open(db_path)
 		if len(sterr) > 0 {
@@ -625,8 +629,8 @@ main :: proc() {
 								archive_min_free_bytes = account_row.archive_min_free_bytes,
 							}
 							stats, warnings := ingest.ingest_maildir(&app.store, account, opts)
-							fmt.printf("mimail ingest: %d listed, %d inserted, %d duplicates, %d archived, %d pruned, %d failed\n",
-								stats.listed, stats.inserted, stats.duplicates, stats.archived, stats.pruned, stats.failed)
+							fmt.printf("mimail ingest: %d listed, %d inserted, %d duplicates, %d archived, %d pruned, %d rules (%d matched), %d failed\n",
+								stats.listed, stats.inserted, stats.duplicates, stats.archived, stats.pruned, stats.rules_run, stats.rules_matched, stats.failed)
 							if len(warnings) > 0 {
 								fmt.eprintln("mimail ingest warnings:", warnings)
 								delete(warnings)

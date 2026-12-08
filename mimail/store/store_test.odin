@@ -67,3 +67,91 @@ test_store_roundtrip_and_search :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(found), 1)
 	testing.expect_value(t, found[0].id, first)
 }
+
+@(test)
+test_mail_host_store_operations :: proc(t: ^testing.T) {
+	s, err := store_open(":memory:")
+	if !testing.expectf(t, len(err) == 0, "store_open: %s", err) do return
+	defer store_close(&s)
+
+	account, _ := store_insert_account(&s, Account_Input{
+		address = "milo@northstar.dev", display_name = "Milo", domain = "northstar.dev",
+		color = "#81a2be", inbox_path = "/tmp/Inbox", archive_path = "/tmp/archive",
+	})
+	thread, _ := store_insert_thread(&s, Thread_Input{
+		account_id = account, subject_norm = "deploy failed", last_message_at = 10,
+		message_count = 1, unread_count = 1,
+	})
+	message, _, _ := store_insert_message(&s, Message_Input{
+		account_id = account, thread_id = thread, raw_sha256 = "host-1",
+		raw_path = "/tmp/raw-1", subject = "Deploy failed",
+		from_json = `[{"name":"Bilal","address":"bilal@uptime.dev"}]`,
+		to_json = `[{"name":"Milo","address":"milo@northstar.dev"}]`,
+		received_at = 10, snippet = "deploy", body_text = "deploy failed",
+		from_text = "Bilal", to_text_ = "Milo",
+	})
+
+	detail, found, derr := store_get_message(&s, message)
+	if !testing.expectf(t, len(derr) == 0 && found, "message detail: %s", derr) do return
+	defer message_detail_destroy(&detail)
+	testing.expect_value(t, detail.subject, "Deploy failed")
+
+	thread_rows, terr := store_thread_messages(&s, thread)
+	defer message_details_destroy(thread_rows)
+	testing.expect_value(t, terr, "")
+	testing.expect_value(t, len(thread_rows), 1)
+
+	testing.expect_value(t, store_apply_label(&s, message, "oss"), "")
+	labels, lerr := store_list_labels(&s)
+	defer {
+		for &label in labels do delete(label)
+		delete(labels)
+	}
+	testing.expect_value(t, lerr, "")
+	testing.expect_value(t, len(labels), 1)
+	testing.expect_value(t, labels[0], "oss")
+
+	testing.expect_value(t, store_set_priority(&s, message, "low", "script", "GitHub notification"), "")
+	priority, source, reason, pfound, perr := store_get_priority(&s, message)
+	defer {
+		delete(priority)
+		delete(source)
+		delete(reason)
+	}
+	testing.expect_value(t, perr, "")
+	testing.expect(t, pfound)
+	testing.expect_value(t, priority, "low")
+	testing.expect_value(t, source, "script")
+	testing.expect_value(t, reason, "GitHub notification")
+
+	testing.expect_value(t, store_set_archived(&s, message, true), "")
+	testing.expect_value(t, store_set_read(&s, message, true), "")
+	testing.expect_value(t, store_set_trashed(&s, message, false), "")
+	detail2, _, _ := store_get_message(&s, message)
+	defer message_detail_destroy(&detail2)
+	testing.expect(t, detail2.is_archived)
+	testing.expect(t, detail2.is_read)
+	testing.expect(t, !detail2.is_trashed)
+
+	testing.expect_value(t, store_upsert_rule(&s, Rule_Row{
+		id = "gh", name = "GitHub", engine = "program", trigger = "ingest",
+		authority = "floor", source = "return null;", sort_order = 10, author = "user",
+		enabled = true,
+	}), "")
+	rules, rerr := store_list_ingest_rules(&s)
+	defer rule_rows_destroy(&rules)
+	testing.expect_value(t, rerr, "")
+	testing.expect_value(t, len(rules), 1)
+	testing.expect_value(t, rules[0].id, "gh")
+	testing.expect_value(t, store_set_rule_enabled(&s, "gh", false), "")
+	rules2, _ := store_list_ingest_rules(&s)
+	defer rule_rows_destroy(&rules2)
+	testing.expect_value(t, len(rules2), 0)
+
+	event_id, eerr := store_record_agent_event(&s, Agent_Event_Input{
+		kind = "code_run", rule_id = "gh", run_id = "run-1", source = "return null;",
+		trigger = "ingest", result_json = `{"ok":true}`,
+	})
+	testing.expect_value(t, eerr, "")
+	testing.expect(t, event_id > 0)
+}

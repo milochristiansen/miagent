@@ -159,6 +159,8 @@ mimail/           MiMail mail frontend (M1 shell) + planning handoff
   mime/           package `mime`: tolerant headers/multipart/QP/base64/HTML-to-text
   ingest/         package `ingest`: Maildir -> MIME -> raw copy -> SQLite -> archive
   archive/        package `archive`: zstd put/restore, manifest, lock, cap pruning
+  mailhost/       package `mailhost`: JSON mail.* host bridge + in-memory batch undo
+  rules/          package `rules`: stored-program input/output, execution, audit
   PLAN.md         product/technical plan
   DECISIONS.md    decision log
   MIGRATION.md    target layout and phased move checklist

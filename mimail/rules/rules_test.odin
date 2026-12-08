@@ -1,0 +1,109 @@
+package rules
+
+import "core:strings"
+import "core:testing"
+import mailhost "../mailhost"
+import store "../store"
+
+fixture :: proc(t: ^testing.T) -> (store.Store, i64, i64, bool) {
+	st, err := store.store_open(":memory:")
+	if !testing.expectf(t, len(err) == 0, "store: %s", err) do return {}, 0, 0, false
+	account, aerr := store.store_insert_account(&st, store.Account_Input{
+		address = "milo@northstar.dev", display_name = "Milo", domain = "northstar.dev",
+		color = "#81a2be", inbox_path = "/tmp/Inbox", archive_path = "/tmp/archive",
+	})
+	if !testing.expectf(t, len(aerr) == 0, "account: %s", aerr) do return {}, 0, 0, false
+	thread, terr := store.store_insert_thread(&st, store.Thread_Input{
+		account_id = account, subject_norm = "deploy failed", last_message_at = 10,
+		message_count = 1, unread_count = 1,
+	})
+	if !testing.expectf(t, len(terr) == 0, "thread: %s", terr) do return {}, 0, 0, false
+	message, _, merr := store.store_insert_message(&st, store.Message_Input{
+		account_id = account, thread_id = thread, raw_sha256 = "rule-1",
+		raw_path = "/tmp/raw", subject = "Deploy failed",
+		from_json = `[{"name":"Bilal","address":"bilal@uptime.dev"}]`,
+		to_json = `[{"name":"Milo","address":"milo@northstar.dev"}]`,
+		received_at = 10, snippet = "deploy", body_text = "The production deploy failed.",
+		from_text = "Bilal", to_text_ = "Milo",
+	})
+	if !testing.expectf(t, len(merr) == 0, "message: %s", merr) do return {}, 0, 0, false
+	return st, account, message, true
+}
+
+@(test)
+test_ingest_rule_labels_archives_and_undoes :: proc(t: ^testing.T) {
+	st, account, message, ok := fixture(t)
+	if !ok do return
+	defer store.store_close(&st)
+
+	source := `const m = input;
+if (m.from.domain === "uptime.dev") {
+  await mail.label(m.id, ["ops"]);
+  await mail.archive(m.id);
+  return { priority: "high", reason: "Deploy alert" };
+}
+return null;`
+	testing.expect_value(t, store.store_upsert_rule(&st, store.Rule_Row{
+		id = "deploy", name = "Deploy alerts", engine = "program", trigger = "ingest",
+		authority = "hard", source = source, sort_order = 10, author = "user", enabled = true,
+	}), "")
+
+	runs, err := run_ingest_rules(&st, account, message)
+	defer rule_runs_destroy(&runs)
+	if !testing.expectf(t, len(err) == 0, "run: %s", err) do return
+	if !testing.expect_value(t, len(runs), 1) do return
+	run := &runs[0]
+	testing.expect(t, run.matched)
+	testing.expect_value(t, run.priority, "high")
+	testing.expect_value(t, run.reason, "Deploy alert")
+	testing.expect_value(t, len(run.host.calls), 2)
+	testing.expect_value(t, len(run.host.actions), 3)
+
+	row, found, _ := store.store_get_message(&st, message)
+	defer store.message_detail_destroy(&row)
+	if !testing.expect(t, found) do return
+	testing.expect(t, row.is_archived)
+	had, _ := store.store_message_has_label(&st, message, "ops")
+	testing.expect(t, had)
+	priority, psource, preason, pfound, _ := store.store_get_priority(&st, message)
+	defer {
+		delete(priority)
+		delete(psource)
+		delete(preason)
+	}
+	testing.expect(t, pfound)
+	testing.expect_value(t, priority, "high")
+	testing.expect_value(t, psource, "script")
+
+	testing.expect_value(t, mailhost.host_undo_all(&run.host), "")
+	row2, _, _ := store.store_get_message(&st, message)
+	defer store.message_detail_destroy(&row2)
+	testing.expect(t, !row2.is_archived)
+	had2, _ := store.store_message_has_label(&st, message, "ops")
+	testing.expect(t, !had2)
+	p2, s2, r2, pfound2, _ := store.store_get_priority(&st, message)
+	delete(p2)
+	delete(s2)
+	delete(r2)
+	testing.expect(t, !pfound2)
+}
+
+@(test)
+test_rule_mode_rejects_meta_actions :: proc(t: ^testing.T) {
+	st, account, message, ok := fixture(t)
+	if !ok do return
+	defer store.store_close(&st)
+
+	testing.expect_value(t, store.store_upsert_rule(&st, store.Rule_Row{
+		id = "meta", name = "Meta", engine = "program", trigger = "ingest",
+		authority = "floor", source = `await mail.saveProgram("x", "return null;"); return null;`,
+		sort_order = 10, author = "agent", enabled = true,
+	}), "")
+	runs, err := run_ingest_rules(&st, account, message)
+	defer rule_runs_destroy(&runs)
+	if !testing.expectf(t, len(err) == 0, "run: %s", err) do return
+	if !testing.expect_value(t, len(runs), 1) do return
+	testing.expect(t, len(runs[0].error) > 0)
+	testing.expect(t, strings.contains(runs[0].output_json, `"ok":false`))
+	testing.expect_value(t, len(runs[0].host.calls), 0)
+}

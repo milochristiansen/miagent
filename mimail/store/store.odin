@@ -507,3 +507,511 @@ sync_file_row_destroy :: proc(row: ^Sync_File_Row) {
 	delete(row.archived_path)
 	row^ = {}
 }
+
+// --- M3 mail host support --------------------------------------------------
+
+Message_Detail :: struct {
+	id:              i64,
+	thread_id:       i64,
+	account_id:      i64,
+	subject:         string,
+	from_json:       string,
+	to_json:         string,
+	cc_json:         string,
+	received_at:     i64,
+	snippet:         string,
+	body_text:       string,
+	is_read:         bool,
+	is_archived:     bool,
+	is_trashed:      bool,
+	has_attachments: bool,
+}
+
+message_detail_destroy :: proc(m: ^Message_Detail) {
+	delete(m.subject)
+	delete(m.from_json)
+	delete(m.to_json)
+	delete(m.cc_json)
+	delete(m.snippet)
+	delete(m.body_text)
+	m^ = {}
+}
+
+store_get_message :: proc(store: ^Store, id: i64) -> (row: Message_Detail, found: bool, err: string) {
+	stmt, prep_err := stmt_prepare(store.db, `
+		SELECT id, thread_id, account_id, subject, from_json, to_json, cc_json,
+		       received_at, snippet, body_text, is_read, is_archived, is_trashed,
+		       has_attachments
+		FROM messages WHERE id = ?`)
+	if len(prep_err) > 0 do return {}, false, prep_err
+	defer stmt_finalize(&stmt)
+	stmt_bind_i64(stmt, 1, id)
+	rc := stmt_step(stmt)
+	if rc == SQLITE_DONE do return {}, false, ""
+	if rc != SQLITE_ROW do return {}, false, db_errmsg(store.db)
+	return Message_Detail{
+		id = stmt_column_i64(stmt, 0),
+		thread_id = stmt_column_i64(stmt, 1),
+		account_id = stmt_column_i64(stmt, 2),
+		subject = stmt_column_text(stmt, 3),
+		from_json = stmt_column_text(stmt, 4),
+		to_json = stmt_column_text(stmt, 5),
+		cc_json = stmt_column_text(stmt, 6),
+		received_at = stmt_column_i64(stmt, 7),
+		snippet = stmt_column_text(stmt, 8),
+		body_text = stmt_column_text(stmt, 9),
+		is_read = stmt_column_i64(stmt, 10) != 0,
+		is_archived = stmt_column_i64(stmt, 11) != 0,
+		is_trashed = stmt_column_i64(stmt, 12) != 0,
+		has_attachments = stmt_column_i64(stmt, 13) != 0,
+	}, true, ""
+}
+
+store_thread_message_ids :: proc(store: ^Store, thread_id: i64) -> (ids: []i64, err: string) {
+	stmt, prep_err := stmt_prepare(store.db, `SELECT id FROM messages WHERE thread_id = ? ORDER BY received_at, id`)
+	if len(prep_err) > 0 do return nil, prep_err
+	defer stmt_finalize(&stmt)
+	stmt_bind_i64(stmt, 1, thread_id)
+	out := make([dynamic]i64, 0, 16)
+	for {
+		rc := stmt_step(stmt)
+		if rc == SQLITE_DONE do break
+		if rc != SQLITE_ROW do return nil, db_errmsg(store.db)
+		append(&out, stmt_column_i64(stmt, 0))
+	}
+	return out[:], ""
+}
+
+store_thread_messages :: proc(store: ^Store, thread_id: i64) -> (rows: []Message_Detail, err: string) {
+	ids, ierr := store_thread_message_ids(store, thread_id)
+	if len(ierr) > 0 do return nil, ierr
+	defer delete(ids)
+	out := make([dynamic]Message_Detail, 0, len(ids))
+	for id in ids {
+		row, found, rerr := store_get_message(store, id)
+		if len(rerr) > 0 {
+			for &r in out do message_detail_destroy(&r)
+			delete(out)
+			return nil, rerr
+		}
+		if found do append(&out, row)
+	}
+	return out[:], ""
+}
+
+message_details_destroy :: proc(rows: []Message_Detail) {
+	for i in 0 ..< len(rows) {
+		message_detail_destroy(&rows[i])
+	}
+	delete(rows)
+}
+
+store_set_read :: proc(store: ^Store, id: i64, read: bool) -> string {
+	stmt, err := stmt_prepare(store.db, `UPDATE messages SET is_read = ? WHERE id = ?`)
+	if len(err) > 0 do return err
+	defer stmt_finalize(&stmt)
+	stmt_bind_i64(stmt, 1, read ? 1 : 0)
+	stmt_bind_i64(stmt, 2, id)
+	if rc := stmt_step(stmt); rc != SQLITE_DONE do return db_errmsg(store.db)
+	return ""
+}
+
+store_set_archived :: proc(store: ^Store, id: i64, archived: bool) -> string {
+	stmt, err := stmt_prepare(store.db, `UPDATE messages SET is_archived = ? WHERE id = ?`)
+	if len(err) > 0 do return err
+	defer stmt_finalize(&stmt)
+	stmt_bind_i64(stmt, 1, archived ? 1 : 0)
+	stmt_bind_i64(stmt, 2, id)
+	if rc := stmt_step(stmt); rc != SQLITE_DONE do return db_errmsg(store.db)
+	return ""
+}
+
+store_set_trashed :: proc(store: ^Store, id: i64, trashed: bool) -> string {
+	stmt, err := stmt_prepare(store.db, `UPDATE messages SET is_trashed = ?, trashed_at = ? WHERE id = ?`)
+	if len(err) > 0 do return err
+	defer stmt_finalize(&stmt)
+	stmt_bind_i64(stmt, 1, trashed ? 1 : 0)
+	if trashed {
+		stmt_bind_i64(stmt, 2, time_to_now())
+	} else {
+		stmt_bind_null(stmt, 2)
+	}
+	stmt_bind_i64(stmt, 3, id)
+	if rc := stmt_step(stmt); rc != SQLITE_DONE do return db_errmsg(store.db)
+	return ""
+}
+
+store_apply_label :: proc(store: ^Store, message_id: i64, label: string) -> string {
+	name := strings.trim_space(label)
+	if len(name) == 0 do return ""
+	{
+		stmt, prep_err := stmt_prepare(store.db, `INSERT OR IGNORE INTO labels(name) VALUES (?)`)
+		if len(prep_err) > 0 do return prep_err
+		stmt_bind_text(stmt, 1, name)
+		rc := stmt_step(stmt)
+		stmt_finalize(&stmt)
+		if rc != SQLITE_DONE do return db_errmsg(store.db)
+	}
+	label_id: i64
+	{
+		stmt, prep_err := stmt_prepare(store.db, `SELECT id FROM labels WHERE name = ?`)
+		if len(prep_err) > 0 do return prep_err
+		defer stmt_finalize(&stmt)
+		stmt_bind_text(stmt, 1, name)
+		if rc := stmt_step(stmt); rc == SQLITE_ROW {
+			label_id = stmt_column_i64(stmt, 0)
+		} else if rc != SQLITE_DONE {
+			return db_errmsg(store.db)
+		}
+	}
+	if label_id == 0 do return "label not found"
+	stmt, err := stmt_prepare(store.db, `INSERT OR IGNORE INTO message_labels(message_id, label_id) VALUES (?, ?)`)
+	if len(err) > 0 do return err
+	defer stmt_finalize(&stmt)
+	stmt_bind_i64(stmt, 1, message_id)
+	stmt_bind_i64(stmt, 2, label_id)
+	if rc := stmt_step(stmt); rc != SQLITE_DONE do return db_errmsg(store.db)
+	return ""
+}
+
+store_remove_label :: proc(store: ^Store, message_id: i64, label: string) -> string {
+	stmt, err := stmt_prepare(store.db, `
+		DELETE FROM message_labels
+		WHERE message_id = ? AND label_id = (SELECT id FROM labels WHERE name = ?)`)
+	if len(err) > 0 do return err
+	defer stmt_finalize(&stmt)
+	stmt_bind_i64(stmt, 1, message_id)
+	stmt_bind_text(stmt, 2, label)
+	if rc := stmt_step(stmt); rc != SQLITE_DONE do return db_errmsg(store.db)
+	return ""
+}
+
+store_list_labels :: proc(store: ^Store) -> (labels: []string, err: string) {
+	stmt, prep_err := stmt_prepare(store.db, `SELECT name FROM labels ORDER BY name`)
+	if len(prep_err) > 0 do return nil, prep_err
+	defer stmt_finalize(&stmt)
+	out := make([dynamic]string, 0, 16)
+	for {
+		rc := stmt_step(stmt)
+		if rc == SQLITE_DONE do break
+		if rc != SQLITE_ROW do return nil, db_errmsg(store.db)
+		append(&out, stmt_column_text(stmt, 0))
+	}
+	return out[:], ""
+}
+
+store_set_priority :: proc(store: ^Store, message_id: i64, priority, source, reason: string) -> string {
+	stmt, err := stmt_prepare(store.db, `
+		INSERT INTO decisions(message_id, priority, source, reason, input_hash, decided_at)
+		VALUES (?, ?, ?, ?, ?, ?)
+		ON CONFLICT(message_id) DO UPDATE SET
+			priority = excluded.priority,
+			source = excluded.source,
+			reason = excluded.reason,
+			decided_at = excluded.decided_at`)
+	if len(err) > 0 do return err
+	defer stmt_finalize(&stmt)
+	stmt_bind_i64(stmt, 1, message_id)
+	stmt_bind_text(stmt, 2, priority)
+	stmt_bind_text(stmt, 3, source)
+	stmt_bind_text(stmt, 4, reason)
+	stmt_bind_text(stmt, 5, fmt.tprintf("msg:%d", message_id))
+	stmt_bind_i64(stmt, 6, time_to_now())
+	if rc := stmt_step(stmt); rc != SQLITE_DONE do return db_errmsg(store.db)
+	return ""
+}
+
+store_get_priority :: proc(store: ^Store, message_id: i64) -> (priority, source, reason: string, found: bool, err: string) {
+	stmt, prep_err := stmt_prepare(store.db, `SELECT priority, source, reason FROM decisions WHERE message_id = ?`)
+	if len(prep_err) > 0 do return "", "", "", false, prep_err
+	defer stmt_finalize(&stmt)
+	stmt_bind_i64(stmt, 1, message_id)
+	rc := stmt_step(stmt)
+	if rc == SQLITE_DONE do return "", "", "", false, ""
+	if rc != SQLITE_ROW do return "", "", "", false, db_errmsg(store.db)
+	return stmt_column_text(stmt, 0), stmt_column_text(stmt, 1), stmt_column_text(stmt, 2), true, ""
+}
+
+Rule_Row :: struct {
+	id:           string,
+	name:         string,
+	engine:       string,
+	trigger:      string,
+	runtime:      string,
+	capabilities: string,
+	enabled:      bool,
+	sort_order:   int,
+	authority:    string,
+	definition:   string,
+	source:       string,
+	version:      int,
+	author:       string,
+	test_summary: string,
+	last_error:   string,
+	created_at:   i64,
+	updated_at:   i64,
+}
+
+rule_row_destroy :: proc(r: ^Rule_Row) {
+	delete(r.id)
+	delete(r.name)
+	delete(r.engine)
+	delete(r.trigger)
+	delete(r.runtime)
+	delete(r.capabilities)
+	delete(r.authority)
+	delete(r.definition)
+	delete(r.source)
+	delete(r.author)
+	delete(r.test_summary)
+	delete(r.last_error)
+	r^ = {}
+}
+
+store_upsert_rule :: proc(store: ^Store, r: Rule_Row) -> string {
+	stmt, err := stmt_prepare(store.db, `
+		INSERT INTO rules
+			(id, name, engine, trigger, runtime, capabilities, enabled, sort_order,
+			 authority, definition, source, version, author, test_summary, last_error,
+			 created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET
+			name = excluded.name,
+			engine = excluded.engine,
+			trigger = excluded.trigger,
+			runtime = excluded.runtime,
+			capabilities = excluded.capabilities,
+			enabled = excluded.enabled,
+			sort_order = excluded.sort_order,
+			authority = excluded.authority,
+			definition = excluded.definition,
+			source = excluded.source,
+			version = rules.version + 1,
+			author = excluded.author,
+			test_summary = excluded.test_summary,
+			last_error = excluded.last_error,
+			updated_at = excluded.updated_at`)
+	if len(err) > 0 do return err
+	defer stmt_finalize(&stmt)
+	stmt_bind_text(stmt, 1, r.id)
+	stmt_bind_text(stmt, 2, r.name)
+	stmt_bind_text(stmt, 3, len(r.engine) > 0 ? r.engine : "program")
+	stmt_bind_text(stmt, 4, len(r.trigger) > 0 ? r.trigger : "ingest")
+	stmt_bind_text(stmt, 5, len(r.runtime) > 0 ? r.runtime : "psychoscript")
+	stmt_bind_text(stmt, 6, r.capabilities)
+	stmt_bind_i64(stmt, 7, r.enabled ? 1 : 0)
+	stmt_bind_i64(stmt, 8, i64(r.sort_order))
+	stmt_bind_text(stmt, 9, len(r.authority) > 0 ? r.authority : "floor")
+	stmt_bind_text(stmt, 10, r.definition)
+	stmt_bind_text(stmt, 11, r.source)
+	stmt_bind_i64(stmt, 12, i64(max(r.version, 1)))
+	stmt_bind_text(stmt, 13, len(r.author) > 0 ? r.author : "user")
+	stmt_bind_text(stmt, 14, r.test_summary)
+	stmt_bind_text(stmt, 15, r.last_error)
+	now := time_to_now()
+	stmt_bind_i64(stmt, 16, r.created_at > 0 ? r.created_at : now)
+	stmt_bind_i64(stmt, 17, now)
+	if rc := stmt_step(stmt); rc != SQLITE_DONE do return db_errmsg(store.db)
+	return ""
+}
+
+store_list_ingest_rules :: proc(store: ^Store) -> (rules: []Rule_Row, err: string) {
+	stmt, prep_err := stmt_prepare(store.db, `
+		SELECT id, name, engine, trigger, runtime, capabilities, enabled, sort_order,
+		       authority, definition, source, version, author, test_summary, last_error,
+		       created_at, updated_at
+		FROM rules
+		WHERE enabled = 1 AND trigger = 'ingest'
+		ORDER BY sort_order, id`)
+	if len(prep_err) > 0 do return nil, prep_err
+	defer stmt_finalize(&stmt)
+	out := make([dynamic]Rule_Row, 0, 8)
+	for {
+		rc := stmt_step(stmt)
+		if rc == SQLITE_DONE do break
+		if rc != SQLITE_ROW do return nil, db_errmsg(store.db)
+		append(&out, Rule_Row{
+			id = stmt_column_text(stmt, 0),
+			name = stmt_column_text(stmt, 1),
+			engine = stmt_column_text(stmt, 2),
+			trigger = stmt_column_text(stmt, 3),
+			runtime = stmt_column_text(stmt, 4),
+			capabilities = stmt_column_text(stmt, 5),
+			enabled = stmt_column_i64(stmt, 6) != 0,
+			sort_order = int(stmt_column_i64(stmt, 7)),
+			authority = stmt_column_text(stmt, 8),
+			definition = stmt_column_text(stmt, 9),
+			source = stmt_column_text(stmt, 10),
+			version = int(stmt_column_i64(stmt, 11)),
+			author = stmt_column_text(stmt, 12),
+			test_summary = stmt_column_text(stmt, 13),
+			last_error = stmt_column_text(stmt, 14),
+			created_at = stmt_column_i64(stmt, 15),
+			updated_at = stmt_column_i64(stmt, 16),
+		})
+	}
+	return out[:], ""
+}
+
+rule_rows_destroy :: proc(rules: ^[]Rule_Row) {
+	for &r in rules^ do rule_row_destroy(&r)
+	delete(rules^)
+	rules^ = nil
+}
+
+store_set_rule_enabled :: proc(store: ^Store, id: string, enabled: bool) -> string {
+	stmt, err := stmt_prepare(store.db, `UPDATE rules SET enabled = ?, updated_at = ? WHERE id = ?`)
+	if len(err) > 0 do return err
+	defer stmt_finalize(&stmt)
+	stmt_bind_i64(stmt, 1, enabled ? 1 : 0)
+	stmt_bind_i64(stmt, 2, time_to_now())
+	stmt_bind_text(stmt, 3, id)
+	if rc := stmt_step(stmt); rc != SQLITE_DONE do return db_errmsg(store.db)
+	return ""
+}
+
+Agent_Event_Input :: struct {
+	session_id:     i64,
+	at:             i64,
+	kind:           string,
+	trigger:        string,
+	rule_id:        string,
+	run_id:         string,
+	tool:           string,
+	source:         string,
+	args_json:      string,
+	result_json:    string,
+	host_calls_json: string,
+	undo_token:     string,
+	content_sha256: string,
+}
+
+store_record_agent_event :: proc(store: ^Store, ev: Agent_Event_Input) -> (id: i64, err: string) {
+	stmt, prep_err := stmt_prepare(store.db, `
+		INSERT INTO agent_events
+			(session_id, at, kind, trigger, rule_id, run_id, tool, source,
+			 args_json, result_json, host_calls_json, undo_token, content_sha256)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+	if len(prep_err) > 0 do return 0, prep_err
+	defer stmt_finalize(&stmt)
+	if ev.session_id > 0 {
+		stmt_bind_i64(stmt, 1, ev.session_id)
+	} else {
+		stmt_bind_null(stmt, 1)
+	}
+	stmt_bind_i64(stmt, 2, ev.at > 0 ? ev.at : time_to_now())
+	stmt_bind_text(stmt, 3, ev.kind)
+	stmt_bind_text(stmt, 4, len(ev.trigger) > 0 ? ev.trigger : "agent")
+	stmt_bind_text(stmt, 5, ev.rule_id)
+	stmt_bind_text(stmt, 6, ev.run_id)
+	stmt_bind_text(stmt, 7, ev.tool)
+	stmt_bind_text(stmt, 8, ev.source)
+	stmt_bind_text(stmt, 9, ev.args_json)
+	stmt_bind_text(stmt, 10, ev.result_json)
+	stmt_bind_text(stmt, 11, ev.host_calls_json)
+	stmt_bind_text(stmt, 12, ev.undo_token)
+	stmt_bind_text(stmt, 13, ev.content_sha256)
+	if rc := stmt_step(stmt); rc != SQLITE_DONE do return 0, db_errmsg(store.db)
+	return db_last_insert_rowid(store.db), ""
+}
+
+store_message_labels :: proc(store: ^Store, message_id: i64) -> (labels: []string, err: string) {
+	stmt, prep_err := stmt_prepare(store.db, `
+		SELECT l.name
+		FROM message_labels ml JOIN labels l ON l.id = ml.label_id
+		WHERE ml.message_id = ? ORDER BY l.name`)
+	if len(prep_err) > 0 do return nil, prep_err
+	defer stmt_finalize(&stmt)
+	stmt_bind_i64(stmt, 1, message_id)
+	out := make([dynamic]string, 0, 4)
+	for {
+		rc := stmt_step(stmt)
+		if rc == SQLITE_DONE do break
+		if rc != SQLITE_ROW do return nil, db_errmsg(store.db)
+		append(&out, stmt_column_text(stmt, 0))
+	}
+	return out[:], ""
+}
+
+store_message_has_label :: proc(store: ^Store, message_id: i64, label: string) -> (bool, string) {
+	stmt, prep_err := stmt_prepare(store.db, `
+		SELECT 1 FROM message_labels ml JOIN labels l ON l.id = ml.label_id
+		WHERE ml.message_id = ? AND l.name = ? LIMIT 1`)
+	if len(prep_err) > 0 do return false, prep_err
+	defer stmt_finalize(&stmt)
+	stmt_bind_i64(stmt, 1, message_id)
+	stmt_bind_text(stmt, 2, label)
+	rc := stmt_step(stmt)
+	if rc == SQLITE_ROW do return true, ""
+	if rc != SQLITE_DONE do return false, db_errmsg(store.db)
+	return false, ""
+}
+
+store_delete_decision :: proc(store: ^Store, message_id: i64) -> string {
+	stmt, err := stmt_prepare(store.db, `DELETE FROM decisions WHERE message_id = ?`)
+	if len(err) > 0 do return err
+	defer stmt_finalize(&stmt)
+	stmt_bind_i64(stmt, 1, message_id)
+	if rc := stmt_step(stmt); rc != SQLITE_DONE do return db_errmsg(store.db)
+	return ""
+}
+
+Thread_Info :: struct {
+	subject_norm:  string,
+	message_count: int,
+	unread_count:  int,
+	found:         bool,
+}
+
+store_thread_info :: proc(store: ^Store, thread_id: i64) -> (info: Thread_Info, err: string) {
+	stmt, prep_err := stmt_prepare(store.db, `
+		SELECT subject_norm, message_count, unread_count FROM threads WHERE id = ?`)
+	if len(prep_err) > 0 do return {}, prep_err
+	defer stmt_finalize(&stmt)
+	stmt_bind_i64(stmt, 1, thread_id)
+	rc := stmt_step(stmt)
+	if rc == SQLITE_DONE do return {}, ""
+	if rc != SQLITE_ROW do return {}, db_errmsg(store.db)
+	return Thread_Info{
+		subject_norm = stmt_column_text(stmt, 0),
+		message_count = int(stmt_column_i64(stmt, 1)),
+		unread_count = int(stmt_column_i64(stmt, 2)),
+		found = true,
+	}, ""
+}
+
+thread_info_destroy :: proc(info: ^Thread_Info) {
+	delete(info.subject_norm)
+	info^ = {}
+}
+
+store_create_draft :: proc(store: ^Store, account_id, thread_id: i64, subject, body_text, created_by: string) -> (id: i64, err: string) {
+	stmt, prep_err := stmt_prepare(store.db, `
+		INSERT INTO drafts(account_id, thread_id, subject, body_text, created_by, status, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, 'draft', ?, ?)`)
+	if len(prep_err) > 0 do return 0, prep_err
+	defer stmt_finalize(&stmt)
+	now := time_to_now()
+	stmt_bind_i64(stmt, 1, account_id)
+	if thread_id > 0 {
+		stmt_bind_i64(stmt, 2, thread_id)
+	} else {
+		stmt_bind_null(stmt, 2)
+	}
+	stmt_bind_text(stmt, 3, subject)
+	stmt_bind_text(stmt, 4, body_text)
+	stmt_bind_text(stmt, 5, created_by)
+	stmt_bind_i64(stmt, 6, now)
+	stmt_bind_i64(stmt, 7, now)
+	if rc := stmt_step(stmt); rc != SQLITE_DONE do return 0, db_errmsg(store.db)
+	return db_last_insert_rowid(store.db), ""
+}
+
+store_create_label :: proc(store: ^Store, name: string) -> string {
+	stmt, err := stmt_prepare(store.db, `INSERT OR IGNORE INTO labels(name) VALUES (?)`)
+	if len(err) > 0 do return err
+	defer stmt_finalize(&stmt)
+	stmt_bind_text(stmt, 1, strings.trim_space(name))
+	if rc := stmt_step(stmt); rc != SQLITE_DONE do return db_errmsg(store.db)
+	return ""
+}

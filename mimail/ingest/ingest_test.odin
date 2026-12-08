@@ -64,6 +64,18 @@ test_ingest_maildir_commits_then_archives :: proc(t: ^testing.T) {
 	})
 	if !testing.expectf(t, len(aerr) == 0, "account: %s", aerr) do return
 
+	testing.expect_value(t, store.store_upsert_rule(&st, store.Rule_Row{
+		id = "deploy", name = "Deploy alerts", engine = "program", trigger = "ingest",
+		authority = "hard",
+		source = `const m = input;
+if (m.from.domain === "uptime.dev") {
+  await mail.label(m.id, ["ops"]);
+  return { priority: "high", reason: "Deploy alert" };
+}
+return null;`,
+		sort_order = 10, author = "user", enabled = true,
+	}), "")
+
 	opts := Ingest_Options{
 		maildir_root = root,
 		raw_dir = raw_dir,
@@ -77,6 +89,8 @@ test_ingest_maildir_commits_then_archives :: proc(t: ^testing.T) {
 	testing.expect_value(t, stats.inserted, 2)
 	testing.expect_value(t, stats.duplicates, 0)
 	testing.expect_value(t, stats.archived, 2)
+	testing.expect_value(t, stats.rules_run, 2)
+	testing.expect_value(t, stats.rules_matched, 1)
 	testing.expect_value(t, stats.failed, 0)
 
 	// Commit-then-archive removes the inbox originals and leaves compressed
@@ -101,6 +115,18 @@ test_ingest_maildir_commits_then_archives :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(found), 1)
 	testing.expect_value(t, found[0].subject, "Deploy failed")
 	testing.expect(t, len(found[0].body_text) > 0)
+
+	had_label, _ := store.store_message_has_label(&st, found[0].id, "ops")
+	testing.expect(t, had_label)
+	priority, psource, preason, pfound, _ := store.store_get_priority(&st, found[0].id)
+	defer {
+		delete(priority)
+		delete(psource)
+		delete(preason)
+	}
+	testing.expect(t, pfound)
+	testing.expect_value(t, priority, "high")
+	testing.expect_value(t, psource, "script")
 
 	// Re-deliver the same bytes. The ledger must collapse them, and MiMail
 	// should clear the duplicate inbox files without re-archiving.
