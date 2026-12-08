@@ -97,3 +97,21 @@ test_rule_cannot_use_meta_actions :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(run.body, `"ok":false`), run.body)
 	testing.expect_value(t, len(h.calls), 0)
 }
+
+@(test)
+test_rule_cannot_send_or_purge :: proc(t: ^testing.T) {
+	st, err := store.store_open(":memory:")
+	if !testing.expectf(t, len(err) == 0, "store: %s", err) do return
+	defer store.store_close(&st)
+	h := host_init(&st, 1, "run-3", "rule-3")
+	defer host_destroy(&h)
+
+	send_run := code_runtime.run(`await mail.send({ to: "x@y.z" }); return null;`, "{}", callback, &h, .Stored_Rule)
+	defer code_runtime.run_result_destroy(&send_run)
+	testing.expect(t, strings.contains(send_run.body, `"ok":false`), send_run.body)
+
+	purge_run := code_runtime.run(`await mail.purge(1); return null;`, "{}", callback, &h, .Stored_Rule)
+	defer code_runtime.run_result_destroy(&purge_run)
+	testing.expect(t, strings.contains(purge_run.body, `"ok":false`), purge_run.body)
+	testing.expect_value(t, len(h.calls), 0)
+}

@@ -238,3 +238,19 @@ test_rule_auto_disables_after_repeated_errors :: proc(t: ^testing.T) {
 	testing.expect_value(t, rules[0].consecutive_errors, 3)
 	testing.expect(t, strings.contains(rules[0].last_run_error, "SyntaxError"))
 }
+
+@(test)
+test_rule_runtime_limit_holds :: proc(t: ^testing.T) {
+	st, account, message, ok := fixture(t)
+	if !ok do return
+	defer store.store_close(&st)
+	rule := store.Rule_Row{
+		id = "loop", name = "Runaway", engine = "program", trigger = "ingest",
+		authority = "floor", source = `while (true) {}`, sort_order = 10, author = "user", enabled = true,
+	}
+	testing.expect_value(t, store.store_upsert_rule(&st, rule), "")
+	run, err := run_rule(&st, rule, account, message)
+	defer rule_run_destroy(&run)
+	testing.expectf(t, len(err) == 0, "run setup: %s", err)
+	testing.expect(t, len(run.error) > 0)
+}
