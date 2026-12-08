@@ -82,7 +82,7 @@ src/
   ui_compat.odin  package-main aliases for the shared ui package (migration bridge)
   ghostty.odin    libghostty-vt bindings (terminal, render state, key + mouse encoders, effects)
   harness/        the reusable agent harness (no UI dependencies)
-    harness.odin  public API, worker thread, event queue, agent loop, nugget dedupe
+    harness.odin  public API, worker thread, event queue, agent loop, Harness_Options tool/instruction seam
     config.odin   per-project dotenv map, prompts, paths, environment
     session.odin  CLI-compatible JSONL sessions, context sizing, nugget digests
     attachment_store.odin  per-session content-addressed attachment blobs
@@ -93,6 +93,7 @@ src/
     archive.odin  tar.gz session archives, naming, and atomic file operations
     session_commands.odin  /new, /close, /sessions, /load, /compact, /shake, /desc
     introspect.odin  read-only harness snapshot for the details page
+    options_test.odin  adapter-seam tests (disabled/provided tools, instruction override)
     archive.c     zlib gzip compression/decompression
   cli/
     main.odin     CLI entry point: prompt/command dispatch, signals, event loop

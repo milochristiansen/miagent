@@ -20,6 +20,11 @@ the CLI (`src/cli/`).
   — the same, with an explicit session file. The GUI uses one harness per
   conversation tab; an empty `session_path` keeps the default
   `MIAGENT_SESSION` / `.miagent/session.jsonl` behavior.
+- `harness_init_project_session_options(*Harness, project_dir, session_path, Harness_Options)`
+  — the adapter seam for another frontend. `Harness_Options` can disable
+  MiAgent's TGI/MCP discovery, supply a tool provider called at each turn
+  boundary, and replace the loaded SYSTEM.md/AGENTS.md instructions. The zero
+  value keeps the existing MiAgent behavior.
 - `harness_destroy(*Harness)` — stop the worker and free everything.
 - `harness_submit(*Harness, prompt) -> bool` — queue a prompt.
 - `harness_load_archive(*Harness, archive_path) -> bool` — queue the same

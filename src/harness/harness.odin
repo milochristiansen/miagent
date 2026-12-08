@@ -83,6 +83,35 @@ work_item_destroy :: proc(w: ^Work_Item) {
 	w^ = {}
 }
 
+// Tool_Discovery selects where a harness gets its tool catalog. The zero value
+// preserves MiAgent's existing TGI + MCP discovery.
+Tool_Discovery :: enum {
+	Auto,
+	// Disabled exposes only the built-in recall_attachment / recall_output
+	// tools. MiMail uses this when its mail host functions are not wired yet.
+	Disabled,
+	// Provided calls tool_provider at every turn boundary. The provider owns
+	// the returned tools; the harness clones the slice header and always adds
+	// the built-in recall tools that do not already exist by name.
+	Provided,
+}
+
+// Tool_Provider runs on the harness worker thread at each turn boundary. It
+// must be thread-safe with respect to the caller's user_data.
+Tool_Provider :: proc(config: ^Config, user_data: rawptr) -> (tools: []Tool, warnings: string)
+
+// Harness_Options customizes the shared agent loop for a frontend. The zero
+// value is exactly MiAgent's historical behavior.
+Harness_Options :: struct {
+	tool_discovery: Tool_Discovery,
+	tool_provider:  Tool_Provider,
+	tool_user_data: rawptr,
+	// instructions, when non-empty, replaces the prompt loaded from SYSTEM.md
+	// and AGENTS.md. MiMail supplies its mail-specific agent prompt this way
+	// until prompt assembly is fully adapter-driven.
+	instructions:   string,
+}
+
 Harness :: struct {
 	// config, tools, and startup_notes are replaced by the worker at turn
 	// boundaries. UI readers take runtime_mutex; the worker itself is the only
@@ -92,6 +121,7 @@ Harness :: struct {
 	session:       Session,
 	tools:         []Tool,
 	startup_notes: string,
+	options:       Harness_Options,
 
 	events:       [dynamic]Event,
 	events_mutex: sync.Mutex,
@@ -252,8 +282,11 @@ harness_init_project :: proc(h: ^Harness, project_dir: string) -> string {
 // MIAGENT_SESSION still selects the default file when session_path is empty.
 // Per-turn reloads preserve this path. The caller keeps ownership of
 // session_path.
-harness_init_project_session :: proc(h: ^Harness, project_dir, session_path: string) -> string {
+harness_init_project_session_options :: proc(h: ^Harness, project_dir, session_path: string, options: Harness_Options) -> string {
+	h.options = options
+	h.options.instructions = strings.clone(options.instructions)
 	h.config = config_load_for(project_dir)
+	apply_instructions_override(&h.config, h.options.instructions)
 	if len(session_path) > 0 {
 		delete(h.config.session_path)
 		h.config.session_path = strings.clone(session_path)
@@ -287,6 +320,69 @@ harness_init_project_session :: proc(h: ^Harness, project_dir, session_path: str
 	return ""
 }
 
+// harness_init_project_session keeps the historical default options.
+harness_init_project_session :: proc(h: ^Harness, project_dir, session_path: string) -> string {
+	return harness_init_project_session_options(h, project_dir, session_path, {})
+}
+
+// apply_instructions_override replaces a loaded prompt when a frontend supplies
+// its own. The Config owns the new string and frees it with config_destroy.
+apply_instructions_override :: proc(c: ^Config, instructions: string) {
+	if len(instructions) == 0 do return
+	delete(c.instructions)
+	c.instructions = strings.clone(instructions)
+}
+
+// h_discover_tools applies the harness's Tool_Discovery policy. Auto preserves
+// the MiAgent TGI/MCP path; Disabled and Provided give another frontend control
+// over the catalog without inheriting MiAgent's host surface.
+h_discover_tools :: proc(h: ^Harness, c: ^Config, cancel: ^i32) -> (tools: []Tool, warnings: string) {
+	switch h.options.tool_discovery {
+	case .Auto:
+		return discover_tools(c, cancel)
+	case .Disabled:
+		return internal_tools(), ""
+	case .Provided:
+		if h.options.tool_provider == nil {
+			return internal_tools(), "tool provider is not configured; using built-in recall tools only"
+		}
+		provided, provider_warnings := h.options.tool_provider(c, h.options.tool_user_data)
+		return merge_internal_tools(provided), provider_warnings
+	}
+	return internal_tools(), ""
+}
+
+// merge_internal_tools appends recall_attachment / recall_output to a provided
+// catalog, resolving duplicates in the provider's favor. It takes ownership of
+// the provided slice.
+merge_internal_tools :: proc(provided: []Tool) -> []Tool {
+	out := make([dynamic]Tool, 0, len(provided) + 2)
+	names := make(map[string]bool, len(provided) + 2)
+	for i in 0 ..< len(provided) {
+		t := &provided[i]
+		if names[t.name] {
+			tool_destroy(t)
+			continue
+		}
+		names[t.name] = true
+		append(&out, t^)
+	}
+	builtins := internal_tools()
+	for &t in builtins {
+		if names[t.name] {
+			tool_destroy(&t)
+			continue
+		}
+		names[t.name] = true
+		append(&out, t)
+	}
+	delete(builtins)
+	delete(provided)
+	for name in names do delete(name)
+	delete(names)
+	return out[:]
+}
+
 // h_reload_runtime refreshes the long-lived harness at a turn boundary. It
 // reloads dotenv/config and therefore the effective SYSTEM.md + AGENTS.md
 // instructions, and optionally rediscovers tools. The active session file is
@@ -302,6 +398,7 @@ h_reload_runtime :: proc(h: ^Harness, reload_tools: bool) {
 	defer delete(active_session_path)
 
 	new_config := config_load_for(project_dir)
+	apply_instructions_override(&new_config, h.options.instructions)
 	if len(active_session_path) > 0 {
 		delete(new_config.session_path)
 		new_config.session_path = strings.clone(active_session_path)
@@ -311,7 +408,7 @@ h_reload_runtime :: proc(h: ^Harness, reload_tools: bool) {
 	notes := ""
 	notes_changed := false
 	if reload_tools {
-		tools, warnings := discover_tools(&new_config, &h.cancel)
+		tools, warnings := h_discover_tools(h, &new_config, &h.cancel)
 		new_tools = tools
 		notes = strings.clone(new_config.setup_error)
 		if len(new_config.model) == 0 {
@@ -383,6 +480,8 @@ harness_destroy :: proc(h: ^Harness) {
 	session_destroy(&h.session)
 	config_destroy(&h.config)
 	delete(h.startup_notes)
+	delete(h.options.instructions)
+	h.options = {}
 	turn_info_destroy(&h.turn)
 }
 
