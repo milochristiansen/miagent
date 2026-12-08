@@ -83,3 +83,18 @@ merge_emoji :: proc(primary: ^ImFont, theme: Terminal_Theme, px: f32) {
 }
 
 // Dev aid: MIAGENT_SCREENSHOT=/path/out.ppm renders a few frames, dumps the
+
+// Fonts is the resolved face set shared by the UI and terminal renderers.
+// cell_w/cell_h are filled in by the terminal once it has measured the mono
+// face; MiMail leaves them zero.
+Fonts :: struct {
+	ui:               ^ImFont,
+	mono:             ^ImFont,
+	mono_bold:        ^ImFont,
+	mono_italic:      ^ImFont,
+	mono_bold_italic: ^ImFont,
+	ui_size:          f32,
+	mono_size:        f32,
+	cell_w:           f32,
+	cell_h:           f32,
+}

@@ -1,0 +1,448 @@
+// MiMail: the mail frontend over the shared agent/UI core. This first skeleton
+// proves the second consumer of shared/ui and shared/markdown; the store,
+// Maildir source, and agent host functions land in later milestones.
+package main
+
+import "core:fmt"
+import "core:math"
+import "core:os"
+import glfw "vendor:glfw"
+import gl "vendor:OpenGL"
+import markdown "../shared/markdown"
+import ui "../shared/ui"
+
+WIN_W :: i32(1440)
+WIN_H :: i32(900)
+RAIL_W :: f32(224)
+LIST_W :: f32(360)
+UI_PX :: f32(15.0)
+SMALL_PX :: f32(12.0)
+TINY_PX :: f32(10.5)
+MONO_PX :: f32(14.0)
+
+View :: enum {
+	Daily,
+	Mail,
+	Agent,
+	Rules,
+	Activity,
+}
+
+Nav_Item :: struct {
+	view:  View,
+	label: string,
+}
+
+NAV := [?]Nav_Item{
+	{.Daily, "Daily"},
+	{.Mail, "Mail"},
+	{.Agent, "Agent"},
+	{.Rules, "Rules"},
+	{.Activity, "Activity"},
+}
+
+Message :: struct {
+	sender:  string,
+	address: string,
+	subject: string,
+	snippet: string,
+	body:    string,
+	time:    string,
+	unread:  bool,
+}
+
+MESSAGES := [?]Message{
+	{
+		sender = "Sarah Chen",
+		address = "sarah@northstar.dev",
+		subject = "Contract redlines - final before 3pm",
+		snippet = "Two changes: 2.1 is fine if we drop the audit clause; 7.5 stays exactly only...",
+		time = "10:42",
+		unread = true,
+		body = `Hi Milo,
+
+Two changes, and then I think we are done:
+
+- **Section 2.1** is fine if we drop the audit clause.
+- **Section 7.5** stays exactly as written.
+
+If you can approve both by 3pm, we can execute today. Otherwise it slips to Friday.
+
+Thanks,
+Sarah
+
+---
+
+**Attachments:** contract-redlines-v4.pdf · 1.2 MB
+`,
+	},
+	{
+		sender = "Bilal Kaya",
+		address = "bilal@uptime.dev",
+		subject = "Re: Uptime report - step-change in our data",
+		snippet = "Graphs look good. The 16:9 numbers are the only ones that matter. Ship it.",
+		time = "09:18",
+		unread = true,
+		body = `Milo,
+
+The graphs look good. The 16:9 numbers are the only ones that matter for the board deck.
+
+Ship it.
+
+Bilal
+`,
+	},
+	{
+		sender = "GitHub",
+		address = "notifications@github.com",
+		subject = "[mimail] PR #42: add Maildir ingest",
+		snippet = "CI is green. Two approvals. The retention policy test still needs a real filesystem...",
+		time = "Yesterday",
+		unread = false,
+		body = `**PR #42** is ready for review.
+
+- Maildir scan + sync ledger
+- Duplicate collapse on raw SHA-256
+- Archive hand-off stub
+
+CI: green. Approvals: 2.
+`,
+	},
+}
+
+Mimail_App :: struct {
+	th:       ui.Theme,
+	f:        ui.Fonts,
+	width:    f32,
+	height:   f32,
+	dt:       f32,
+	mouse:    ui.ImVec2,
+	view:     View,
+	selected: int,
+}
+
+capture :: proc(w, h: i32, path: string) {
+	px := make([]u8, int(w) * int(h) * 4, context.temp_allocator)
+	gl.ReadPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, raw_data(px))
+	f, err := os.create(path)
+	if err != nil {
+		fmt.eprintln("screenshot:", err)
+		return
+	}
+	defer os.close(f)
+	fmt.fprintf(f, "P6\n%d %d\n255\n", w, h)
+	row := make([]u8, int(w) * 3, context.temp_allocator)
+	for y := int(h) - 1; y >= 0; y -= 1 {
+		for x := 0; x < int(w); x += 1 {
+			i := (y * int(w) + x) * 4
+			row[x * 3 + 0] = px[i + 0]
+			row[x * 3 + 1] = px[i + 1]
+			row[x * 3 + 2] = px[i + 2]
+		}
+		os.write(f, row)
+	}
+}
+
+draw_rail :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
+	th := app.th
+	f := app.f
+	h := app.height
+	ui.panel(list, ui.rect(0, 0, RAIL_W, h), th.bg_panel, 0)
+	ui.vrule(list, RAIL_W - 0.5, 0, h, th.border)
+
+	ui.text_font(list, f.ui, 21, 18, 20, th.fg, "MiMail")
+	ui.text_font(list, f.ui, TINY_PX, 19, 46, th.fg_faint, "LOCAL AGENT MAIL")
+
+	compose := ui.rect(14, 66, RAIL_W - 28, 36)
+	if ui.button(list, ui.cstr("##compose"), compose, "Compose", f.ui, 14,
+		th.bg, th.accent, th.accent_hi, th.accent_hi, 7) {
+		app.view = .Mail
+	}
+
+	y := f32(120)
+	for item, i in NAV {
+		r := ui.rect(10, y, RAIL_W - 20, 28)
+		if ui.hit(ui.zstr(fmt.tprintf("##nav-%d", i)), r) {
+			app.view = item.view
+		}
+		if app.view == item.view {
+			ui.panel(list, r, ui.alpha(th.accent, 0.14), 6)
+			ui.panel(list, ui.rect(r.x, r.y + 6, 2, r.h - 12), th.accent, 1)
+		} else if ui.mi_hit_hovered() {
+			ui.panel(list, r, th.bg_hover, 6)
+		}
+		col := app.view == item.view ? th.fg : th.fg_dim
+		ui.text_font(list, f.ui, 14, r.x + 14, r.y + (r.h - ui.ui_text_px(14)) * 0.5 - 1, col, item.label)
+		y += 30
+	}
+
+	y += 22
+	ui.text_font(list, f.ui, TINY_PX, 20, y, th.fg_faint, "LABELS")
+	y += 22
+	labels := [?]struct {
+		name: string,
+		col:  ui.Color,
+	}{
+		{"Personal", th.green},
+		{"Work", th.cyan},
+		{"OSS", th.magenta},
+		{"Finance", th.yellow},
+		{"Travel", th.accent},
+	}
+	for label in labels {
+		ui.dot(list, 24, y + 5, 3.5, label.col)
+		ui.text_font(list, f.ui, 13, 36, y - 1, th.fg_dim, label.name)
+		y += 24
+	}
+
+	// Account footer.
+	card := ui.rect(12, h - 66, RAIL_W - 24, 50)
+	ui.panel(list, card, th.bg_raised, 7, th.border_soft, 1)
+	ui.dot(list, card.x + 16, card.y + 18, 4, th.green)
+	ui.text_font(list, f.ui, 12.5, card.x + 28, card.y + 10, th.fg, "milo@northstar.dev")
+	ui.text_font(list, f.ui, TINY_PX, card.x + 28, card.y + 29, th.fg_faint, "Synced 2m ago")
+}
+
+draw_message_list :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
+	th := app.th
+	f := app.f
+	h := app.height
+	x := RAIL_W
+	ui.panel(list, ui.rect(x, 0, LIST_W, h), th.bg, 0)
+	ui.vrule(list, x + LIST_W - 0.5, 0, h, th.border)
+
+	title := "Inbox"
+	switch app.view {
+	case .Daily: title = "Daily"
+	case .Agent: title = "Agent"
+	case .Rules: title = "Rules"
+	case .Activity: title = "Activity"
+	case .Mail: title = "Inbox"
+	}
+	ui.text_font(list, f.ui, 20, x + 20, 20, th.fg, title)
+	ui.text_font(list, f.ui, SMALL_PX, x + 20, 50, th.fg_faint, "2 unread · 3 in view")
+
+	// Search field.
+	search := ui.rect(x + 20, 76, LIST_W - 40, 30)
+	ui.panel(list, search, th.bg_raised, 6, th.border_soft, 1)
+	ui.glyph_search(list, search.x + 15, search.y + search.h * 0.5, 7, th.fg_faint)
+	ui.text_font(list, f.ui, 12.5, search.x + 28, search.y + 8, th.fg_faint, "Search mail")
+
+	y := f32(124)
+	for msg, i in MESSAGES {
+		row := ui.rect(x, y, LIST_W, 86)
+		if ui.hit(ui.zstr(fmt.tprintf("##msg-%d", i)), row) {
+			app.selected = i
+		}
+		if app.selected == i {
+			ui.panel(list, row, th.bg_raised, 0)
+			ui.panel(list, ui.rect(row.x, row.y, 2, row.h), th.accent, 0)
+		} else if ui.mi_hit_hovered() {
+			ui.panel(list, row, th.bg_hover, 0)
+		}
+		if msg.unread {
+			ui.dot(list, row.x + 18, row.y + 22, 3.2, th.accent)
+		}
+		sender_col := msg.unread ? th.fg : th.fg_dim
+		ui.text_font(list, f.ui, 13, row.x + 30, row.y + 12, sender_col, msg.sender)
+		tw, _ := ui.measure(f.ui, TINY_PX, msg.time)
+		ui.text_font(list, f.ui, TINY_PX, row.x + LIST_W - tw - 18, row.y + 14, th.fg_faint, msg.time)
+		ui.text_font(list, f.ui, 12.5, row.x + 18, row.y + 34, msg.unread ? th.fg : th.fg_dim, msg.subject)
+		ui.text_elided(list, f.ui, 11.5, row.x + 18, row.y + 53, LIST_W - 36, th.fg_faint, msg.snippet)
+		ui.rule(list, row.x + 18, row.x + LIST_W - 18, row.y + 85, th.border_soft)
+		y += 86
+	}
+}
+
+draw_reader :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
+	th := app.th
+	f := app.f
+	x := RAIL_W + LIST_W
+	w := app.width - x
+	h := app.height
+	ui.panel(list, ui.rect(x, 0, w, h), th.bg_panel, 0)
+
+	msg := &MESSAGES[clamp(app.selected, 0, len(MESSAGES) - 1)]
+
+	// Toolbar.
+	tb_y := f32(14)
+	bx := x + 20
+	for label in ([]string{"Reply", "Forward", "Archive", "Delete"}) {
+		tw, _ := ui.measure(f.ui, 11.5, label)
+		bw := tw + 20
+		r := ui.rect(bx, tb_y, bw, 26)
+		if ui.button(list, ui.zstr(fmt.tprintf("##tool-%s", label)), r, label, f.ui, 11.5,
+			th.fg_dim, th.bg_raised, th.bg_hover, th.bg_active, 5, th.border_soft) {
+			// Actions land with the mail store.
+		}
+		bx += bw + 6
+	}
+
+	ui.rule(list, x + 24, x + w - 24, 54, th.border_soft)
+
+	ui.text_font(list, f.ui, 23, x + 32, 72, th.fg, msg.subject)
+
+	// Sender row.
+	avatar := ui.rect(x + 32, 112, 34, 34)
+	ui.panel(list, avatar, ui.mix(th.accent, th.bg, 0.55), 17)
+	initials := msg.sender[:1]
+	iw, ih := ui.measure(f.ui, 13, initials)
+	ui.text_font(list, f.ui, 13, avatar.x + (avatar.w - iw) * 0.5, avatar.y + (avatar.h - ih) * 0.5 - 1, th.fg, initials)
+
+	ui.text_font(list, f.ui, 14, x + 78, 112, th.fg, msg.sender)
+	ui.text_font(list, f.ui, 11.5, x + 78, 132, th.fg_faint, fmt.tprintf("%s  ·  to me  ·  %s", msg.address, msg.time))
+
+	ui.rule(list, x + 24, x + w - 24, 164, th.border_soft)
+
+	body_w := w - 64
+	_ = markdown.draw_markdown(list, f.ui, f.mono, 15.0, x + 32, 184, body_w, th, msg.body, th.fg)
+
+	// Result-card slot reserved for the agent: a quiet footer hint for now.
+	hint := ui.rect(x + 24, h - 54, w - 48, 36)
+	ui.panel(list, hint, ui.alpha(th.bg_raised, 0.8), 6, th.border_soft, 1)
+	ui.text_font(list, f.ui, 11.5, hint.x + 12, hint.y + 11, th.fg_faint,
+		"Agent actions and saved rules render here in M4-M6.")
+}
+
+draw_placeholder :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
+	th := app.th
+	f := app.f
+	x := RAIL_W + LIST_W
+	w := app.width - x
+	title := "Daily"
+	switch app.view {
+	case .Daily: title = "Daily brief"
+	case .Agent: title = "Agent"
+	case .Rules: title = "Rules"
+	case .Activity: title = "Activity"
+	case .Mail: title = "Mail"
+	}
+	ui.text_font(list, f.ui, 24, x + 32, 72, th.fg, title)
+	ui.text_font(list, f.ui, 14, x + 32, 116, th.fg_dim,
+		"Shell landed. Store, Maildir ingest, triage, and the agent land in M1-M6.")
+}
+
+mimail_frame :: proc(app: ^Mimail_App) {
+	if !ui.mi_begin_panel("##mimail", 0, 0, app.width, app.height, true) {
+		ui.igEnd()
+		return
+	}
+	defer ui.igEnd()
+
+	list := ui.igGetWindowDrawList()
+	ui.panel(list, ui.rect(0, 0, app.width, app.height), app.th.bg, 0)
+	draw_rail(app, list)
+	draw_message_list(app, list)
+	if app.view == .Mail {
+		draw_reader(app, list)
+	} else {
+		draw_placeholder(app, list)
+	}
+}
+
+main :: proc() {
+	platform := os.get_env("MIMAIL_GLFW_PLATFORM", context.temp_allocator)
+	if len(platform) == 0 do platform = os.get_env("MIAGENT_GLFW_PLATFORM", context.temp_allocator)
+	switch platform {
+	case "x11": glfw.InitHint(glfw.PLATFORM, glfw.PLATFORM_X11)
+	case "wayland": glfw.InitHint(glfw.PLATFORM, glfw.PLATFORM_WAYLAND)
+	}
+	if !glfw.Init() {
+		fmt.eprintln("mimail: failed to initialize GLFW")
+		return
+	}
+	defer glfw.Terminate()
+
+	glfw.WindowHint(glfw.CONTEXT_VERSION_MAJOR, 3)
+	glfw.WindowHint(glfw.CONTEXT_VERSION_MINOR, 3)
+	glfw.WindowHint(glfw.OPENGL_PROFILE, glfw.OPENGL_CORE_PROFILE)
+	glfw.WindowHint(glfw.SAMPLES, 0)
+	win := glfw.CreateWindow(WIN_W, WIN_H, "MiMail", nil, nil)
+	if win == nil {
+		fmt.eprintln("mimail: failed to create window")
+		return
+	}
+	defer glfw.DestroyWindow(win)
+	glfw.MakeContextCurrent(win)
+	glfw.SwapInterval(1)
+	glfw.SetWindowSizeLimits(win, 900, 600, glfw.DONT_CARE, glfw.DONT_CARE)
+	gl.load_up_to(3, 3, glfw.gl_set_proc_address)
+
+	ctx := ui.igCreateContext(nil)
+	defer ui.igDestroyContext(ctx)
+	ui.mi_io_setup(nil)
+	ui.mi_style_apply(1.0)
+	if !ui.ImGui_ImplGlfw_InitForOpenGL(cast(^ui.GLFWwindow)win, true) {
+		fmt.eprintln("mimail: failed to initialize the GLFW backend")
+		return
+	}
+	defer ui.ImGui_ImplGlfw_Shutdown()
+	if !ui.ImGui_ImplOpenGL3_Init("#version 330 core") {
+		fmt.eprintln("mimail: failed to initialize the OpenGL3 backend")
+		return
+	}
+	defer ui.ImGui_ImplOpenGL3_Shutdown()
+
+	theme, theme_note := ui.theme_config_load()
+	defer ui.terminal_theme_destroy(&theme)
+	th := ui.theme_init(theme)
+	ui.theme_apply_imgui(th)
+	if len(theme_note) > 0 {
+		fmt.eprintln("mimail theme:", theme_note)
+		delete(theme_note)
+	}
+
+	mono_px := MONO_PX
+	if theme.font_size > 0 {
+		mono_px = math.round(clamp(theme.font_size * (96.0 / 72.0) * 1.25, 10.0, 32.0))
+	}
+	ui_px := ui.ui_text_px(UI_PX)
+	ui_font := ui.load_font(ui.FONT_REGULAR[:], ui_px)
+	ui.merge_fallback(ui_font, ui.FONT_SYMBOL[:], ui_px)
+	ui.merge_emoji(ui_font, theme, ui_px)
+
+	mono := ui.load_font_path(ui.theme_font_path(theme, false), mono_px)
+	if mono == nil do mono = ui.load_font(ui.FONT_MONO[:], mono_px)
+	ui.merge_fallback(mono, ui.FONT_NERD[:], mono_px)
+	ui.merge_fallback(mono, ui.FONT_SYMBOL[:], mono_px)
+	ui.merge_emoji(mono, theme, mono_px)
+	if ui_font != nil do ui.mi_font_set_default(ui_font)
+
+	app := Mimail_App{
+		th = th,
+		f = ui.Fonts{ui = ui_font, mono = mono, ui_size = ui_px, mono_size = mono_px},
+		view = .Mail,
+		selected = 0,
+	}
+
+	shot := os.get_env("MIMAIL_SCREENSHOT", context.allocator)
+	frames := 0
+	for !glfw.WindowShouldClose(win) {
+		glfw.PollEvents()
+		fw, fh := glfw.GetFramebufferSize(win)
+		if fw <= 0 || fh <= 0 do continue
+
+		ui.ImGui_ImplOpenGL3_NewFrame()
+		ui.ImGui_ImplGlfw_NewFrame()
+		ui.igNewFrame()
+		ui.mi_io_display_size(&app.width, &app.height)
+		app.mouse = ui.igGetMousePos()
+		app.dt = min(ui.mi_io_dt(), 0.1)
+
+		gl.Viewport(0, 0, fw, fh)
+		gl.ClearColor(th.bg[0], th.bg[1], th.bg[2], 1.0)
+		gl.Clear(gl.COLOR_BUFFER_BIT)
+
+		mimail_frame(&app)
+		ui.igRender()
+		ui.ImGui_ImplOpenGL3_RenderDrawData(ui.igGetDrawData())
+		glfw.SwapBuffers(win)
+		free_all(context.temp_allocator)
+
+		frames += 1
+		if len(shot) > 0 && frames >= 3 {
+			capture(fw, fh, shot)
+			break
+		}
+	}
+}

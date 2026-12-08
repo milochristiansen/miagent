@@ -39,12 +39,13 @@ MCP_LIB := $(BUILD)/libmcp.a
 MCP_BRIDGE := $(BUILD)/miagent-mcp
 MCP_HOST := $(BUILD)/miagent-mcp-host
 CLI := $(BUILD)/miagent
+MIMAIL := $(BUILD)/mimail
 CODE_RUNTIME_DIR := code-runtime
 CODE_RUNTIME_LIB := $(CODE_RUNTIME_DIR)/lib/libps_runtime.a
 CODE_RUNTIME_SRC := $(wildcard $(CODE_RUNTIME_DIR)/src/*.rs) $(CODE_RUNTIME_DIR)/Cargo.toml $(CODE_RUNTIME_DIR)/Cargo.lock $(CODE_RUNTIME_DIR)/rust-toolchain.toml
 SHARED_SRC := $(wildcard shared/*/*.odin)
 
-PHONY := all run debug cli test test-install clean deps distclean install install-mcp uninstall code-runtime
+PHONY := all run debug cli test test-install clean deps distclean install install-mcp uninstall code-runtime mimail
 .PHONY: $(PHONY)
 
 all: ensure-deps $(BUILD)/miagent-desktop $(CLI) $(MCP_BRIDGE) $(MCP_HOST)
@@ -76,6 +77,14 @@ debug: ensure-deps $(ARCHIVE) $(HARNESS_LIB) $(MCP_LIB) $(wildcard src/*.odin) $
 
 $(CLI): $(HARNESS_LIB) $(wildcard src/cli/*.odin) $(wildcard src/termark/*.odin) $(wildcard src/harness/*.odin) $(SHARED_SRC)
 	$(ODIN) build src/cli -out:$@ -extra-linker-flags:"-lpthread -lcurl -lz"
+
+# MiMail is the second frontend over shared/ui and shared/markdown. The store,
+# Maildir source, and agent host functions arrive in M1-M6; this target proves
+# the shared packages and links the same native shims as the desktop.
+$(MIMAIL): ensure-deps $(ARCHIVE) $(wildcard mimail/*.odin) $(SHARED_SRC)
+	$(ODIN) build mimail -out:$@ -extra-linker-flags:"$(LDFLAGS)"
+
+mimail: $(MIMAIL)
 
 cli: $(CLI)
 

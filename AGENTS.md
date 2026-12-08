@@ -15,6 +15,13 @@ Submit one prompt immediately at launch (handy with a local mock endpoint):
 MIAGENT_PROMPT='summarize this project' ./build/miagent-desktop
 ```
 
+Render the MiMail skeleton to a PPM and exit:
+
+```sh
+MIMAIL_SCREENSHOT=/tmp/mimail.ppm ./build/mimail
+magick /tmp/mimail.ppm /tmp/mimail.png
+```
+
 Open one shell drawer at launch (handy with `MIAGENT_SCREENSHOT`):
 
 ```sh
@@ -142,7 +149,8 @@ code-runtime/     in-process psychoscript runtime shared with MiMail
   include/ps_runtime.h  C ABI header
   odin/ps_runtime.odin  package `code_runtime`: foreign imports + safe run wrapper
   tests/          runtime tests (promoted from the validated spike)
-mimail/           MiMail planning handoff + validated scripting spike
+mimail/           MiMail mail frontend (M1 shell) + planning handoff
+  main.odin       three-pane inbox/ui shell over shared ui + markdown
   PLAN.md         product/technical plan
   DECISIONS.md    decision log
   MIGRATION.md    target layout and phased move checklist
@@ -161,7 +169,7 @@ theme.json.example  default terminal colors/font, installed for users to copy to
 install.sh        dependency check, build, asset install, launchers, desktop entry, icons
 uninstall.sh      remove only the launcher symlinks and installed icons; leaves the config directory
 tests/            bash, MCP bridge, Agent Skills, and install smoke tests + mock MCP servers
-Makefile          desktop/CLI/MCP builds; `make code-runtime` builds the Rust staticlib
+Makefile          desktop/CLI/MCP/MiMail builds; `make code-runtime` builds the Rust staticlib
 scripts/
   bootstrap.sh    fetch + build pinned native dependencies
   preview.py      ASCII screenshot preview helper (dev aid)

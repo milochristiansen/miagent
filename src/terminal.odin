@@ -1056,18 +1056,6 @@ Terminal_Row_Cache :: struct {
 	valid: bool,
 }
 
-Fonts :: struct {
-	ui:               ^ImFont,
-	mono:             ^ImFont,
-	mono_bold:        ^ImFont,
-	mono_italic:      ^ImFont,
-	mono_bold_italic: ^ImFont,
-	ui_size:          f32,
-	mono_size:        f32,
-	cell_w:           f32,
-	cell_h:           f32,
-}
-
 style_color :: proc(c: GhosttyStyleColor, palette: ^[256]GhosttyColorRgb, fallback: Color) -> Color {
 	switch c.tag {
 	case .NONE:
