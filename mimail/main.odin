@@ -1584,10 +1584,16 @@ submit_agent :: proc(app: ^Mimail_App) {
 	app.draft_subject = ""
 	turnview.view_add_user(&app.agent_view, prompt)
 	if len(app.agent_session_title) == 0 || strings.has_prefix(app.agent_session_title, "session-") {
-		delete(app.agent_session_title)
 		title := strings.trim_space(prompt)
 		if len(title) > 56 do title = title[:56]
+		delete(app.agent_session_title)
 		app.agent_session_title = strings.clone(title)
+		if len(app.agent_session_path) > 0 {
+			if nerr := agent.session_set_name(app.agent_session_path, app.agent_session_title); len(nerr) > 0 {
+				delete(app.agent_note)
+				app.agent_note = nerr
+			}
+		}
 	}
 	ctx_json := agent_context_json(app)
 	job := new(Agent_Job)

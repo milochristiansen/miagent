@@ -3,6 +3,7 @@
 // global config dir at sessions/mimail/.
 package agent
 
+import "core:encoding/json"
 import "core:fmt"
 import "core:os"
 import "core:strings"
@@ -88,15 +89,10 @@ session_new :: proc() -> (info: Session_Info, err: string) {
 }
 
 session_rename :: proc(path, new_name: string) -> (info: Session_Info, err: string) {
-	safe := sanitize_session_name(new_name)
-	if len(safe) == 0 do return {}, "session name is empty"
-	dir := os.dir(path)
-	new_path := fmt.aprintf("%s/%s%s", dir, safe, SESSION_EXT)
-	if rerr := os.rename(path, new_path); rerr != nil {
-		delete(new_path)
-		return {}, fmt.aprintf("renaming session: %v", rerr)
-	}
-	return Session_Info{path = new_path, name = safe, mtime = time.to_unix_nanoseconds(time.now())}, ""
+	name := strings.trim_space(new_name)
+	if len(name) == 0 do return {}, "session name is empty"
+	if nerr := session_set_name(path, name); len(nerr) > 0 do return {}, nerr
+	return Session_Info{path = strings.clone(path), name = strings.clone(name), mtime = time.to_unix_nanoseconds(time.now())}, ""
 }
 
 sanitize_session_name :: proc(value: string) -> string {
@@ -179,6 +175,7 @@ session_items_destroy :: proc(items: []harness.StoredItem) {
 }
 
 session_title :: proc(path: string) -> string {
+	if named := session_name_lookup(path); len(named) > 0 do return named
 	items, err := session_items(path)
 	if len(err) > 0 {
 		delete(err)
@@ -193,4 +190,110 @@ session_title :: proc(path: string) -> string {
 		}
 	}
 	return strings.clone(os.base(path))
+}
+
+SESSION_NAMES_FILE :: "gui-sessions.json"
+SESSION_NAMES_VER :: 1
+
+Gui_Session_Name :: struct {
+	file: string `json:"file"`,
+	name: string `json:"name"`,
+}
+
+Gui_Session_Names :: struct {
+	version:  int               `json:"version"`,
+	sessions: []Gui_Session_Name `json:"sessions"`,
+}
+
+gui_session_names_destroy :: proc(names: ^Gui_Session_Names) {
+	for &s in names.sessions {
+		delete(s.file)
+		delete(s.name)
+	}
+	delete(names.sessions)
+	names^ = {}
+}
+
+session_names_path :: proc() -> string {
+	root := session_root()
+	defer delete(root)
+	return fmt.aprintf("%s/%s", root, SESSION_NAMES_FILE)
+}
+
+session_names_load :: proc() -> (names: Gui_Session_Names, err: string) {
+	names = Gui_Session_Names{version = SESSION_NAMES_VER}
+	path := session_names_path()
+	defer delete(path)
+	if !os.exists(path) do return names, ""
+	data, rerr := os.read_entire_file(path, context.allocator)
+	if rerr != nil do return names, fmt.aprintf("reading %s: %v", path, rerr)
+	defer delete(data)
+	if jerr := json.unmarshal_string(string(data), &names); jerr != nil {
+		gui_session_names_destroy(&names)
+		return Gui_Session_Names{version = SESSION_NAMES_VER}, fmt.aprintf("reading %s: %v", path, jerr)
+	}
+	if names.version <= 0 do names.version = SESSION_NAMES_VER
+	return names, ""
+}
+
+session_names_save :: proc(names: ^Gui_Session_Names) -> string {
+	root := session_root()
+	defer delete(root)
+	if derr := os.make_directory_all(root); derr != nil && !os.exists(root) {
+		return fmt.aprintf("creating %s: %v", root, derr)
+	}
+	path := fmt.aprintf("%s/%s", root, SESSION_NAMES_FILE)
+	defer delete(path)
+	data, jerr := json.marshal(names^, {pretty = true, use_spaces = true, spaces = 2})
+	if jerr != nil do return fmt.aprintf("encoding %s: %v", path, jerr)
+	defer delete(data)
+	tmp := fmt.aprintf("%s.tmp-%d", path, os.get_pid())
+	defer delete(tmp)
+	if werr := os.write_entire_file(tmp, data); werr != nil {
+		return fmt.aprintf("writing %s: %v", tmp, werr)
+	}
+	if rerr := os.rename(tmp, path); rerr != nil {
+		os.remove(tmp)
+		return fmt.aprintf("replacing %s: %v", path, rerr)
+	}
+	return ""
+}
+
+session_name_lookup :: proc(path: string) -> string {
+	names, err := session_names_load()
+	if len(err) > 0 {
+		delete(err)
+		return ""
+	}
+	defer gui_session_names_destroy(&names)
+	key := os.base(path)
+	for s in names.sessions {
+		if s.file == key do return strings.clone(s.name)
+	}
+	return ""
+}
+
+session_set_name :: proc(path, name: string) -> string {
+	names, err := session_names_load()
+	if len(err) > 0 do return err
+	defer gui_session_names_destroy(&names)
+	key := os.base(path)
+	found := false
+	out := make([dynamic]Gui_Session_Name, 0, len(names.sessions) + 1)
+	for s in names.sessions {
+		if s.file == key {
+			if found do continue
+			found = true
+			if len(strings.trim_space(name)) > 0 {
+				append(&out, Gui_Session_Name{file = strings.clone(s.file), name = strings.clone(strings.trim_space(name))})
+			}
+		} else {
+			append(&out, Gui_Session_Name{file = strings.clone(s.file), name = strings.clone(s.name)})
+		}
+	}
+	if !found && len(strings.trim_space(name)) > 0 {
+		append(&out, Gui_Session_Name{file = strings.clone(key), name = strings.clone(strings.trim_space(name))})
+	}
+	names.sessions = out[:]
+	return session_names_save(&names)
 }
