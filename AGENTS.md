@@ -167,13 +167,14 @@ src/
   bridge.c        ImGuiIO/style/font/varargs bridge
 shared/
   config/config.odin  shared MIAGENT_CONFIG_DIR resolution used by harness + theme
+  sessions/names.odin shared gui-sessions.json schema/load/save for both apps
   ui/             package `ui`: theme, terminal palette, draw helpers, ImGui bindings, fonts
     theme_config.odin  built-in palette/font + theme.json overrides
     theme.odin      derived UI palette + ImGui style
     ui.odin         draw-list helpers
     util.odin       Rect/color/UTF-8/OSC-7 helpers
     imgui.odin      cimgui bindings
-    fonts.odin      font candidates + load/merge helpers
+    fonts.odin      font candidates, load/merge helpers, shared load_fonts(theme)
     selection.odin  transcript drag-selection state and clipboard copy
     system.odin     open-URI/path + stb_image/libcurl shims
   turnview/       package `turnview`: shared transcript state + event application

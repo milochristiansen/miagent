@@ -5,12 +5,12 @@
 // background and switching tabs does not disturb the active request.
 package main
 
-import "core:encoding/json"
 import "core:fmt"
 import "core:os"
 import "core:strconv"
 import "core:strings"
 import "harness"
+import shared_sessions "../shared/sessions"
 
 SESSION_TAB_BAR_H   :: f32(38)
 SESSION_NAMES_FILE  :: "gui-sessions.json"
@@ -106,98 +106,47 @@ project_any_tab_running :: proc(p: ^Project) -> bool {
 
 // --- session names file ----------------------------------------------------
 
-Gui_Session_Name :: struct {
-	file: string `json:"file"`,
-	name: string `json:"name"`,
-}
-
-Gui_Session_Names :: struct {
-	version:  int                 `json:"version"`,
-	sessions: []Gui_Session_Name  `json:"sessions"`,
-}
-
-gui_session_names_destroy :: proc(n: ^Gui_Session_Names) {
-	for &s in n.sessions {
-		delete(s.file)
-		delete(s.name)
-	}
-	delete(n.sessions)
-	n^ = {}
-}
+Gui_Session_Name :: shared_sessions.Gui_Session_Name
+Gui_Session_Names :: shared_sessions.Gui_Session_Names
+gui_session_names_destroy :: shared_sessions.names_destroy
 
 project_session_names_path :: proc(p: ^Project) -> string {
 	dir := project_state_dir(p)
 	defer delete(dir)
-	return fmt.aprintf("%s/%s", dir, SESSION_NAMES_FILE)
+	return shared_sessions.names_path(dir)
 }
 
 session_file_key :: proc(p: ^Project, path: string) -> string {
 	state := project_state_dir(p)
 	defer delete(state)
-	if len(path) > len(state) && strings.has_prefix(path, state) && path[len(state)] == '/' {
-		return strings.clone(os.base(path))
-	}
-	return strings.clone(path)
+	return shared_sessions.file_key(path, state)
 }
 
 session_path_from_key :: proc(p: ^Project, key: string) -> string {
-	if os.is_absolute_path(key) do return strings.clone(key)
 	state := project_state_dir(p)
 	defer delete(state)
-	return fmt.aprintf("%s/%s", state, key)
+	return shared_sessions.path_from_key(state, key)
 }
 
 project_session_names_load :: proc(p: ^Project) -> (Gui_Session_Names, string) {
-	names := Gui_Session_Names{version = SESSION_NAMES_VER}
-	path := project_session_names_path(p)
-	defer delete(path)
-	if !os.exists(path) do return names, ""
-
-	data, err := os.read_entire_file(path, context.allocator)
-	if err != nil do return names, fmt.aprintf("reading %s: %v", path, err)
-	defer delete(data)
-	if jerr := json.unmarshal_string(string(data), &names); jerr != nil {
-		gui_session_names_destroy(&names)
-		return Gui_Session_Names{version = SESSION_NAMES_VER}, fmt.aprintf("reading %s: %v", path, jerr)
-	}
-	if names.version <= 0 do names.version = SESSION_NAMES_VER
-	return names, ""
+	state := project_state_dir(p)
+	defer delete(state)
+	return shared_sessions.names_load(state)
 }
 
 project_session_names_save :: proc(p: ^Project) -> string {
 	dir := project_state_dir(p)
 	defer delete(dir)
-	if !os.exists(dir) {
-		if err := os.make_directory_all(dir); err != nil {
-			return fmt.aprintf("creating %s: %v", dir, err)
-		}
-	}
-	path := fmt.aprintf("%s/%s", dir, SESSION_NAMES_FILE)
-	defer delete(path)
-
 	names := Gui_Session_Names{
 		version = SESSION_NAMES_VER,
 		sessions = make([]Gui_Session_Name, len(p.tabs)),
 	}
+	defer gui_session_names_destroy(&names)
 	for t, i in p.tabs {
 		names.sessions[i].file = session_file_key(p, t.session_path)
 		names.sessions[i].name = strings.clone(t.name)
 	}
-	data, err := json.marshal(names, {pretty = true, use_spaces = true, spaces = 2})
-	gui_session_names_destroy(&names)
-	if err != nil do return fmt.aprintf("encoding %s: %v", path, err)
-	defer delete(data)
-
-	tmp := fmt.aprintf("%s.tmp-%d", path, os.get_pid())
-	defer delete(tmp)
-	if werr := os.write_entire_file(tmp, data); werr != nil {
-		return fmt.aprintf("writing %s: %v", tmp, werr)
-	}
-	if rerr := os.rename(tmp, path); rerr != nil {
-		os.remove(tmp)
-		return fmt.aprintf("replacing %s: %v", path, rerr)
-	}
-	return ""
+	return shared_sessions.names_save(dir, &names)
 }
 
 // --- session file discovery ------------------------------------------------
@@ -382,8 +331,7 @@ tab_ensure_runtime :: proc(p: ^Project, t: ^Conversation_Tab) {
 }
 
 session_names_find :: proc(names: ^Gui_Session_Names, key: string) -> string {
-	for &s in names.sessions do if s.file == key do return s.name
-	return ""
+	return shared_sessions.find(names, key)
 }
 
 project_init_tabs :: proc(p: ^Project) {

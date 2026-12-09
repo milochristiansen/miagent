@@ -310,3 +310,4 @@ FONT_NERD_BOLD := ui.FONT_NERD_BOLD
 FONT_SYMBOL := ui.FONT_SYMBOL
 FONT_EMOJI_NAMES := ui.FONT_EMOJI_NAMES
 Fonts :: ui.Fonts
+load_fonts :: ui.load_fonts

@@ -1988,21 +1988,11 @@ main :: proc() {
 	if theme.font_size > 0 {
 		mono_px = math.round(clamp(theme.font_size * (96.0 / 72.0) * 1.25, 10.0, 32.0))
 	}
-	ui_px := ui.ui_text_px(UI_PX)
-	ui_font := ui.load_font(ui.FONT_REGULAR[:], ui_px)
-	ui.merge_fallback(ui_font, ui.FONT_SYMBOL[:], ui_px)
-	ui.merge_emoji(ui_font, theme, ui_px)
-
-	mono := ui.load_font_path(ui.theme_font_path(theme, false), mono_px)
-	if mono == nil do mono = ui.load_font(ui.FONT_MONO[:], mono_px)
-	ui.merge_fallback(mono, ui.FONT_NERD[:], mono_px)
-	ui.merge_fallback(mono, ui.FONT_SYMBOL[:], mono_px)
-	ui.merge_emoji(mono, theme, mono_px)
-	if ui_font != nil do ui.mi_font_set_default(ui_font)
+	fonts := ui.load_fonts(theme, ui.ui_text_px(UI_PX), mono_px)
 
 	app := Mimail_App{
 		th = th,
-		f = ui.Fonts{ui = ui_font, mono = mono, ui_size = ui_px, mono_size = mono_px},
+		f = fonts,
 		view = .Mail,
 		selected = 0,
 		agent_context_enabled = true,
