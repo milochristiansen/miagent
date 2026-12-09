@@ -34,3 +34,5 @@ View_Message :: turnview.View_Message
 view_message_destroy :: turnview.view_message_destroy
 view_set_assistant_text :: turnview.view_set_assistant_text
 View_Status :: turnview.View_Status
+Turn_Render_Context :: turnview.Render_Context
+draw_turn_message :: turnview.draw_message

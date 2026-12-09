@@ -149,6 +149,14 @@ test_agent_session_export :: proc(t: ^testing.T) {
 	defer delete(session.path)
 	defer delete(session.name)
 	testing.expect_value(t, session_set_name(session.path, "Named session"), "")
+	latest, latest_found, latest_err := session_latest()
+	defer {
+		delete(latest.path)
+		delete(latest.name)
+	}
+	testing.expect_value(t, latest_err, "")
+	testing.expect(t, latest_found)
+	testing.expect_value(t, latest.path, session.path)
 	title := session_title(session.path)
 	defer delete(title)
 	testing.expect_value(t, title, "Named session")

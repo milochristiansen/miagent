@@ -39,7 +39,13 @@ session_latest :: proc() -> (info: Session_Info, found: bool, err: string) {
 	if len(rerr) > 0 do return {}, false, rerr
 	defer session_rows_destroy(&rows)
 	if len(rows) == 0 do return {}, false, ""
-	return rows[0], true, ""
+	// The directory listing owns its strings only until this function returns;
+	// hand the caller an independent copy.
+	return Session_Info{
+		path = strings.clone(rows[0].path),
+		name = strings.clone(rows[0].name),
+		mtime = rows[0].mtime,
+	}, true, ""
 }
 
 session_list :: proc() -> (rows: []Session_Info, err: string) {

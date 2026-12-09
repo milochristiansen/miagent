@@ -1493,8 +1493,11 @@ ensure_agent_session :: proc(app: ^Mimail_App) {
 	} else if found {
 		delete(app.agent_session_path)
 		delete(app.agent_session_title)
-		app.agent_session_path = strings.clone(latest.path)
+		// session_latest returns owned strings; move the path into app and let
+		// the title derive from the name sidecar or first user message.
+		app.agent_session_path = latest.path
 		app.agent_session_title = agent.session_title(latest.path)
+		delete(latest.name)
 		load_agent_session(app)
 		return
 	}
@@ -1693,53 +1696,15 @@ draw_agent :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 	clip_bottom := app.agent_draft_id > 0 ? draft_card_y - 8 : composer_y - 8
 	ui.mi_clip_push(list, chat_x, 74, chat_x + chat_w, clip_bottom)
 	y := f32(80)
-	for msg in app.agent_view.messages {
-		switch msg.kind {
-		case .User:
-			_, text_h := ui.measure(f.ui, 12.5, msg.text, chat_w - 28)
-			card_h := text_h + 20
-			ui.panel(list, ui.rect(chat_x, y, chat_w, card_h), th.bg_raised, 6, th.border_soft, 1)
-			ui.text_wrapped(list, f.ui, 12.5, chat_x + 14, y + 10, chat_w - 28, th.fg, msg.text)
-			y += card_h + 8
-		case .Assistant:
-			ui.text_font(list, f.ui, 11, chat_x + 4, y, th.accent, "agent")
-			y += 16
-			y += _text_height(msg.text, chat_w - 20)
-			_ = markdown.draw_markdown(list, f.ui, f.mono, 13.5, chat_x + 4, y, chat_w - 20, th, msg.text, th.fg)
-			y += 14
-		case .Tool:
-			head := ui.rect(chat_x, y, chat_w, 24)
-			ui.panel(list, head, th.bg_panel, 5, th.border_soft, 1)
-			ui.text_font(list, f.mono, 10.5, head.x + 10, head.y + 6, th.fg_dim,
-				fmt.tprintf("CODE · %d host call%s", msg.code, msg.code == 1 ? "" : "s"))
-			y += 24
-			lines := strings.split(msg.args, "\n")
-			defer delete(lines)
-			code_h := min(f32(len(lines) * 15 + 12), 200)
-			ui.panel(list, ui.rect(chat_x, y, chat_w, code_h), th.bg_deep, 5, th.border_soft, 1)
-			ly := y + 6
-			for line, i in lines {
-				if i >= 12 do break
-				ui.text_font(list, f.mono, 10.5, chat_x + 10, ly, th.fg_dim, line)
-				ly += 15
-			}
-			y += code_h + 8
-			if len(msg.stdout) > 0 {
-				ui.text_font(list, f.mono, 9.5, chat_x + 6, y, th.fg_faint, "host-call trace recorded")
-				y += 16
-			}
-			y += 8
-		case .Error:
-			card_h := ui.text_wrapped(list, f.ui, 11.5, chat_x + 12, y + 8, chat_w - 24, th.red, msg.text) + 16
-			ui.panel(list, ui.rect(chat_x, y, chat_w, card_h), ui.alpha(th.red, 0.10), 6, ui.alpha(th.red, 0.35), 1)
-			y += card_h + 8
-		case .Note:
-			ui.text_font(list, f.ui, 10.5, chat_x + 4, y, th.fg_faint, msg.text)
-			y += 18
-		case .Reasoning:
-			ui.text_font(list, f.ui, 10.5, chat_x + 4, y, th.fg_faint, "reasoning hidden")
-			y += 16
-		}
+	render_ctx := turnview.Render_Context{
+		fonts = app.f,
+		th = app.th,
+		now = 0,
+		compact = true,
+		assistant_name = "agent",
+	}
+	for &msg, i in app.agent_view.messages {
+		y += turnview.draw_message(list, &msg, i, chat_x, y, chat_w, &render_ctx)
 	}
 	ui.mi_clip_pop(list)
 
@@ -1803,11 +1768,6 @@ draw_agent :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 			ui.text_font(list, f.ui, 11, modal.x + 260, modal.y + modal.h - 36, th.fg_dim, app.draft_note)
 		}
 	}
-}
-
-_text_height :: proc(text: string, width: f32) -> f32 {
-	lines := strings.count(text, "\n") + 1
-	return f32(lines) * 18
 }
 
 draw_settings :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {

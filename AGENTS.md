@@ -180,6 +180,7 @@ shared/
     system.odin     open-URI/path + stb_image/libcurl shims
   turnview/       package `turnview`: shared transcript state + event application
     turnview.odin  message model, harness event application, history loading, polling
+    render.odin    shared transcript renderer (full MiAgent + compact MiMail styles)
     turnview_test.odin  event-stream and history-envelope tests
   markdown/       package `markdown`: Markdown renderer and image cache
     markdown.odin  paragraphs, headings, code, lists, tables, links, images

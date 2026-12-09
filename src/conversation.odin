@@ -19,149 +19,17 @@ draw_message :: proc(
 	links: ^[dynamic]Md_Link_Rect = nil,
 	images: ^Md_Image_Context = nil,
 ) -> f32 {
-	th := app.th
-	rec_local: Sel_Recorder
-	rec: ^Sel_Recorder
-	if sel != nil {
-		rec_local = Sel_Recorder{items = &sel.items, msg_index = index}
-		rec = &rec_local
-	}
-	switch m.kind {
-	case .Note:
-		nw, _ := measure(app.f.ui, 11.5, m.text)
-		nx := nw < w ? x + (w - nw) * 0.5 : x
-		return draw_plain_wrapped(list, app.f.ui, 11.5, nx, y + 2, min(nw, w), th.fg_faint, m.text, rec) + 14
-
-	case .Error:
-		hh := plain_wrapped_height(app.f.ui, 13.0, w - 38, m.text)
-		card := rect(x, y, w, hh + 22)
-		panel(list, card, over(th.bg, alpha(th.red, 0.10)), 8, alpha(th.red, 0.28), 1)
-		dot(list, x + 13, y + 14, 3, th.red)
-		draw_plain_wrapped(list, app.f.ui, 13.0, x + 24, y + 9, w - 38, mix(th.fg, th.red, 0.18), m.text, rec)
-		return card.h + 16
-
-	case .User:
-		max_bubble := w * 0.74
-		tw, _ := measure(app.f.ui, 15.0, m.text)
-		bubble_w := min(tw + 28, max_bubble)
-		tht := plain_wrapped_height(app.f.ui, 15.0, bubble_w - 28, m.text)
-		meta_h: f32 = len(m.meta) > 0 ? 16 : 0
-		bx := x + w - bubble_w
-		br := rect(bx, y, bubble_w, tht + 22 + meta_h)
-		panel(list, br, over(th.bg, alpha(th.accent, 0.16)), 10, alpha(th.accent, 0.22), 1)
-		if meta_h > 0 {
-			text_font(list, app.f.ui, 10.5, br.x + 14, br.y + 7, th.fg_faint, m.meta)
-		}
-		draw_plain_wrapped(list, app.f.ui, 15.0, br.x + 14, br.y + 11 + meta_h, bubble_w - 28, th.fg, m.text, rec)
-		return br.h + 18
-
-	case .Assistant:
-		dot(list, x + 4, y + 6, 3.2, th.accent)
-		text_font(list, app.f.ui, 12.0, x + 13, y, th.accent, len(m.name) > 0 ? m.name : "MiAgent")
-		lw, _ := measure(app.f.ui, 12.0, len(m.name) > 0 ? m.name : "MiAgent")
-		if len(m.meta) > 0 {
-			text_font(list, app.f.ui, 11.5, x + 13 + lw + 8, y + 0.5, th.fg_faint, m.meta)
-		}
-		body_w := w * 0.90
-		bh := draw_markdown(list, app.f.ui, app.f.mono, 15.0, x + 13, y + 20, body_w, th, m.text, mix(th.fg, th.bg, 0.04), rec, links, images)
-		return 20 + bh + 18
-
-	case .Reasoning:
-		header := rect(x, y, w, 24)
-		idbuf: [64]u8
-		clicked := hit(id_cstr(idbuf[:], "reason%d", index), header)
-		if mi_hit_hovered() do panel(list, header, th.bg_hover, 6)
-		if clicked && !active do m.open = !m.open
-		if m.open {
-			glyph_chevron_down(list, x + 8, y + 11, 4.0, th.fg_faint)
-		} else {
-			glyph_chevron_right(list, x + 8, y + 11, 4.0, th.fg_faint)
-		}
-		text_font(list, app.f.ui, 11.5, x + 18, y + 5, th.fg_faint, "Thinking")
-		if !m.open do return 34
-		body_y := y + 26
-		bh := draw_markdown(list, app.f.ui, app.f.mono, 13.0, x + 4, body_y, w - 10, th, m.text, mix(th.fg, th.bg, 0.38), rec, links, images)
-		vrule(list, x + 1, body_y - 4, body_y + bh, th.border_soft)
-		return 26 + bh + 12
-
-	case .Tool:
-		header_h: f32 = 30
-		idbuf: [64]u8
-		clicked := hit(id_cstr(idbuf[:], "toolhead%d", index), rect(x, y, w, header_h))
-		if clicked && !active do m.open = !m.open
-
-		args_h: f32 = 0
-		stdout_h: f32 = 0
-		stderr_h: f32 = 0
-		if m.open {
-			if len(m.args) > 0 {
-				args_h = code_wrapped_height(app.f.mono, 12.0, w - 24, m.args) + 14
-			}
-			if len(m.stdout) > 0 {
-				stdout_h = code_wrapped_height(app.f.mono, 12.0, w - 24, m.stdout) + 12
-			}
-			if len(m.stderr) > 0 {
-				stderr_h = code_wrapped_height(app.f.mono, 12.0, w - 24, m.stderr) + 12
-			}
-		}
-		body_h := args_h + stdout_h + stderr_h
-		card_h := header_h + body_h
-		card := rect(x, y, w, card_h)
-		panel(list, card, th.bg_panel, 9, th.border_soft, 1)
-		if mi_hit_hovered() do panel(list, rect(x + 1, y + 1, w - 2, header_h - 1), th.bg_hover, 8)
-
-		status_col := th.green
-		switch m.status {
-		case .Ok: status_col = th.green
-		case .Running: status_col = th.yellow
-		case .Failed: status_col = th.red
-		case .None: status_col = th.fg_faint
-		}
-
-		if m.open {
-			glyph_chevron_down(list, x + 9, y + header_h * 0.5, 4.0, th.fg_faint)
-		} else {
-			glyph_chevron_right(list, x + 9, y + header_h * 0.5, 4.0, th.fg_faint)
-		}
-		// Fixed status slot so the tool name does not shift when a running
-		// tool settles into success/failure.
-		if m.status == .Running {
-			phase := app.now * 3.0
-			for i in 0 ..< 3 {
-				a := 0.25 + 0.75 * (0.5 + 0.5 * math.sin(phase + f32(i) * 1.1))
-				dot(list, x + 24 + f32(i) * 6, y + header_h * 0.5, 2.2, alpha(status_col, a))
-			}
-		} else {
-			dot(list, x + 27, y + header_h * 0.5, 3, status_col)
-		}
-		text_font(list, app.f.mono, 13.0, x + 44, y + 8, th.fg_dim, m.name)
-		meta := m.meta
-		if m.status == .Failed && len(meta) == 0 do meta = fmt.tprintf("exit %d", m.code)
-		if len(meta) > 0 {
-			mw, _ := measure(app.f.ui, 11.5, meta)
-			text_font(list, app.f.ui, 11.5, card.x + card.w - mw - 14, y + 9, th.fg_faint, meta)
-		}
-
-		if !m.open do return card.h + 16
-
-		cy := y + header_h
-		if args_h > 0 {
-			draw_code_wrapped(list, app.f.mono, 12.0, x + 14, cy + 5, w - 24, m.args, mix(th.fg, th.bg, 0.35), rec)
-			cy += args_h
-		}
-		if stdout_h > 0 {
-			rule(list, x + 1, x + w - 1, cy, th.border_soft)
-			draw_code_wrapped(list, app.f.mono, 12.0, x + 14, cy + 6, w - 24, m.stdout, mix(th.fg, th.bg, 0.22), rec)
-			cy += stdout_h
-		}
-		if stderr_h > 0 {
-			draw_code_wrapped(list, app.f.mono, 12.0, x + 14, cy + 6, w - 24, m.stderr, mix(th.fg, th.red, 0.25), rec)
-		}
-		return card.h + 16
-	}
-	return 0
+	return draw_turn_message(list, m, index, x, y, w, &Turn_Render_Context{
+		fonts = app.f,
+		th = app.th,
+		now = app.now,
+		active = active,
+		sel = sel,
+		links = links,
+		images = images,
+		assistant_name = "MiAgent",
+	})
 }
-
 
 ATTACHMENT_CHIP_H :: f32(22)
 ATTACHMENT_CHIP_GAP :: f32(6)
