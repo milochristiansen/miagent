@@ -311,3 +311,13 @@ FONT_SYMBOL := ui.FONT_SYMBOL
 FONT_EMOJI_NAMES := ui.FONT_EMOJI_NAMES
 Fonts :: ui.Fonts
 load_fonts :: ui.load_fonts
+Window :: ui.Window
+Window_Config :: ui.Window_Config
+Window_Platform :: ui.Window_Platform
+window_open :: ui.window_open
+window_destroy :: ui.window_destroy
+window_new_frame :: ui.window_new_frame
+window_present :: ui.window_present
+window_platform_from_env :: ui.window_platform_from_env
+mono_px_for_theme :: ui.mono_px_for_theme
+capture_framebuffer :: ui.capture_framebuffer

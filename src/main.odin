@@ -1,11 +1,9 @@
 package main
 
 import "core:fmt"
-import "core:math"
 import "core:os"
 import "core:time"
 import glfw "vendor:glfw"
-import gl "vendor:OpenGL"
 
 // Wayland/X11 may ask us to repaint after the surface is exposed or resized by
 // the compositor even when no input arrived.
@@ -26,30 +24,6 @@ on_key :: proc "c" (window: glfw.WindowHandle, key, scancode, action, mods: i32)
 	ImGui_ImplGlfw_KeyCallback(cast(^GLFWwindow)window, key, scancode, action, mods)
 }
 
-// Dev aid: MIAGENT_SCREENSHOT=/path/out.ppm renders a few frames, dumps the
-// framebuffer and exits. Handy when grabbing the X root window isn't possible.
-capture :: proc(w, h: i32, path: string) {
-	px := make([]u8, int(w) * int(h) * 4, context.temp_allocator)
-	gl.ReadPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, raw_data(px))
-	f, err := os.create(path)
-	if err != nil {
-		fmt.eprintln("screenshot:", err)
-		return
-	}
-	defer os.close(f)
-	fmt.fprintf(f, "P6\n%d %d\n255\n", w, h)
-	row := make([]u8, int(w) * 3, context.temp_allocator)
-	for y := int(h) - 1; y >= 0; y -= 1 {
-		for x := 0; x < int(w); x += 1 {
-			i := (y * int(w) + x) * 4
-			row[x * 3 + 0] = px[i + 0]
-			row[x * 3 + 1] = px[i + 1]
-			row[x * 3 + 2] = px[i + 2]
-		}
-		os.write(f, row)
-	}
-}
-
 main :: proc() {
 	// Hidden child mode for the XDG portal folder picker. This runs before
 	// GLFW is initialized, so the helper has no window or other GUI state.
@@ -62,92 +36,53 @@ main :: proc() {
 	// GLFW 3.5 can run natively on Wayland or through XWayland. Let a launch
 	// select the platform explicitly; this is useful for isolating driver
 	// paths and as a workaround for compositor/EGL driver leaks.
-	if requested := os.get_env("MIAGENT_GLFW_PLATFORM", context.temp_allocator); len(requested) > 0 {
-		switch requested {
-		case "x11":
-			glfw.InitHint(glfw.PLATFORM, glfw.PLATFORM_X11)
-		case "wayland":
-			glfw.InitHint(glfw.PLATFORM, glfw.PLATFORM_WAYLAND)
-		}
-	}
-	if !glfw.Init() {
-		fmt.eprintln("failed to initialize GLFW")
-		return
-	}
-	defer glfw.Terminate()
-
 	// Global GUI settings live beside the agent's .env. Load them first so the
 	// window opens at its previous position and size.
 	gui, gui_note := gui_config_load()
 	defer gui_config_destroy(&gui)
 
-	glfw.WindowHint(glfw.CONTEXT_VERSION_MAJOR, 3)
-	glfw.WindowHint(glfw.CONTEXT_VERSION_MINOR, 3)
-	glfw.WindowHint(glfw.OPENGL_PROFILE, glfw.OPENGL_CORE_PROFILE)
-	glfw.WindowHint(glfw.VISIBLE, 1)
-	glfw.WindowHint(glfw.SAMPLES, 0)
-	if gui.window.has_position {
-		glfw.WindowHint_int(glfw.POSITION_X, i32(gui.window.x))
-		glfw.WindowHint_int(glfw.POSITION_Y, i32(gui.window.y))
+	win_cfg := Window_Config{
+		title = "MiAgent Desktop",
+		width = i32(gui.window.width),
+		height = i32(gui.window.height),
+		min_width = GUI_MIN_WINDOW_W,
+		min_height = GUI_MIN_WINDOW_H,
+		x = i32(gui.window.x),
+		y = i32(gui.window.y),
+		has_position = gui.window.has_position,
+		platform = window_platform_from_env("MIAGENT_GLFW_PLATFORM", ""),
+		ui_px = ui_text_px(UI_PX),
+		mono_px = MONO_PX,
 	}
-	win := glfw.CreateWindow(i32(gui.window.width), i32(gui.window.height), "MiAgent Desktop", nil, nil)
-	if win == nil {
-		fmt.eprintln("failed to create window")
+	win_state, win_err := window_open(win_cfg)
+	if len(win_err) > 0 {
+		fmt.eprintln(win_err)
+		delete(win_err)
 		return
 	}
-	defer glfw.DestroyWindow(win)
-	glfw.MakeContextCurrent(win)
-	glfw.SwapInterval(1)
-	glfw.SetWindowSizeLimits(win, GUI_MIN_WINDOW_W, GUI_MIN_WINDOW_H, glfw.DONT_CARE, glfw.DONT_CARE)
+	defer window_destroy(&win_state)
+	win := win_state.handle
+	th := win_state.th
 	glfw.SetWindowRefreshCallback(win, on_window_refresh)
-	gl.load_up_to(3, 3, glfw.gl_set_proc_address)
-
-	ctx := igCreateContext(nil)
-	defer igDestroyContext(ctx)
-	mi_io_setup(nil)
-	mi_style_apply(1.0)
-
-	if !ImGui_ImplGlfw_InitForOpenGL(cast(^GLFWwindow)win, true) {
-		fmt.eprintln("failed to initialize the GLFW backend")
-		return
-	}
+	// ImGui installs the default key callback during backend init. Replace it
+	// with ours so key-repeat events also wake the on-demand renderer.
 	glfw.SetKeyCallback(win, on_key)
-	defer ImGui_ImplGlfw_Shutdown()
-	if !ImGui_ImplOpenGL3_Init("#version 330 core") {
-		fmt.eprintln("failed to initialize the OpenGL3 backend")
-		return
-	}
-	defer ImGui_ImplOpenGL3_Shutdown()
 
 	// Terminal colors and fonts come from compiled-in defaults plus the
 	// optional theme.json in the MiAgent configuration directory.
-	theme, theme_note := theme_config_load()
-	defer terminal_theme_destroy(&theme)
-	th := theme_init(theme)
-	theme_apply_imgui(th)
-	fmt.printf("theme: %s (font_size %.1f)\n", th.source, theme.font_size)
-	if len(theme_note) > 0 {
-		gui_note = len(gui_note) > 0 ? fmt.aprintf("%s\n%s", gui_note, theme_note) : theme_note
+	fmt.printf("theme: %s (font_size %.1f)\n", th.source, win_state.theme.font_size)
+	if len(win_state.theme_note) > 0 {
+		if len(gui_note) > 0 {
+			combined := fmt.aprintf("%s\n%s", gui_note, win_state.theme_note)
+			delete(gui_note)
+			gui_note = combined
+		} else {
+			gui_note = fmt.aprintf("%s", win_state.theme_note)
+		}
 	}
-
-	// Themes size fonts in points; ImGui wants the font's line box in pixels.
-	// 1.25 is the ascent+descent ratio of Fira Code / Hack at these sizes, so
-	// the default 9pt lands on the 15px we were using before. Round to whole
-	// pixels for the same reason as ui_text_px: ImGui otherwise rescales the
-	// baked glyph bitmap by the fractional remainder.
-	mono_px: f32 = MONO_PX
-	if theme.font_size > 0 {
-		mono_px = math.round(clamp(theme.font_size * (96.0 / 72.0) * 1.25, 10.0, 32.0))
-	}
-
-	// One font per family; ImGui bakes any size we ask for at draw time. The
-	// terminal prefers the configured family, then falls back to the bundled
-	// candidates so a missing font cannot leave an empty grid. Emoji is merged
-	// last into every face, after symbol fallbacks, so it only fills gaps.
-	fonts := load_fonts(theme, ui_text_px(UI_PX), mono_px)
 
 	app := App{}
-	app_init(&app, fonts, th, &gui, gui_note)
+	app_init(&app, win_state.fonts, th, &gui, gui_note)
 	defer app_destroy(&app)
 
 	shot := os.get_env("MIAGENT_SCREENSHOT", context.allocator)
@@ -199,13 +134,7 @@ main :: proc() {
 		}
 		window_refresh_requested = false
 
-		ImGui_ImplOpenGL3_NewFrame()
-		ImGui_ImplGlfw_NewFrame()
-		igNewFrame()
-
-		gl.Viewport(0, 0, fw, fh)
-		gl.ClearColor(th.bg[0], th.bg[1], th.bg[2], 1.0)
-		gl.Clear(gl.COLOR_BUFFER_BIT)
+		if _, _, frame_ok := window_new_frame(&win_state); !frame_ok do continue
 
 		frame_start := time.tick_now()
 		app_changed := app_frame(&app)
@@ -243,10 +172,8 @@ main :: proc() {
 			changed = true
 		}
 
-		igRender()
+		window_present(&win_state, changed)
 		if changed {
-			ImGui_ImplOpenGL3_RenderDrawData(igGetDrawData())
-			glfw.SwapBuffers(win)
 			last_render = now
 			render_count += 1
 		}
@@ -274,7 +201,7 @@ main :: proc() {
 		prev_focused = focused
 
 		if len(shot) > 0 && glfw.GetTime() - start_time > 2.0 {
-			capture(fw, fh, shot)
+			capture_framebuffer(fw, fh, shot)
 			break
 		}
 

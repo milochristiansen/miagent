@@ -5,7 +5,6 @@ package main
 
 import "core:encoding/json"
 import "core:fmt"
-import "core:math"
 import "core:os"
 import "core:sync"
 import "core:thread"
@@ -13,7 +12,6 @@ import "core:strconv"
 import "core:strings"
 import "core:time"
 import glfw "vendor:glfw"
-import gl "vendor:OpenGL"
 import markdown "../shared/markdown"
 import ui "../shared/ui"
 import agent "./agent"
@@ -646,28 +644,6 @@ load_messages :: proc(app: ^Mimail_App) {
 	}
 	if len(app.messages) == 0 {
 		for msg in DEMO_MESSAGES do append(&app.messages, ui_message_clone(msg))
-	}
-}
-
-capture :: proc(w, h: i32, path: string) {
-	px := make([]u8, int(w) * int(h) * 4, context.temp_allocator)
-	gl.ReadPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, raw_data(px))
-	f, err := os.create(path)
-	if err != nil {
-		fmt.eprintln("screenshot:", err)
-		return
-	}
-	defer os.close(f)
-	fmt.fprintf(f, "P6\n%d %d\n255\n", w, h)
-	row := make([]u8, int(w) * 3, context.temp_allocator)
-	for y := int(h) - 1; y >= 0; y -= 1 {
-		for x := 0; x < int(w); x += 1 {
-			i := (y * int(w) + x) * 4
-			row[x * 3 + 0] = px[i + 0]
-			row[x * 3 + 1] = px[i + 1]
-			row[x * 3 + 2] = px[i + 2]
-		}
-		os.write(f, row)
 	}
 }
 
@@ -1933,62 +1909,29 @@ mimail_frame :: proc(app: ^Mimail_App) {
 }
 
 main :: proc() {
-	platform := os.get_env("MIMAIL_GLFW_PLATFORM", context.temp_allocator)
-	if len(platform) == 0 do platform = os.get_env("MIAGENT_GLFW_PLATFORM", context.temp_allocator)
-	switch platform {
-	case "x11": glfw.InitHint(glfw.PLATFORM, glfw.PLATFORM_X11)
-	case "wayland": glfw.InitHint(glfw.PLATFORM, glfw.PLATFORM_WAYLAND)
+	win_cfg := ui.Window_Config{
+		title = "MiMail",
+		width = WIN_W,
+		height = WIN_H,
+		min_width = 900,
+		min_height = 600,
+		platform = ui.window_platform_from_env("MIMAIL_GLFW_PLATFORM", "MIAGENT_GLFW_PLATFORM"),
+		ui_px = ui.ui_text_px(UI_PX),
+		mono_px = MONO_PX,
 	}
-	if !glfw.Init() {
-		fmt.eprintln("mimail: failed to initialize GLFW")
+	win_state, win_err := ui.window_open(win_cfg)
+	if len(win_err) > 0 {
+		fmt.eprintln("mimail:", win_err)
+		delete(win_err)
 		return
 	}
-	defer glfw.Terminate()
-
-	glfw.WindowHint(glfw.CONTEXT_VERSION_MAJOR, 3)
-	glfw.WindowHint(glfw.CONTEXT_VERSION_MINOR, 3)
-	glfw.WindowHint(glfw.OPENGL_PROFILE, glfw.OPENGL_CORE_PROFILE)
-	glfw.WindowHint(glfw.SAMPLES, 0)
-	win := glfw.CreateWindow(WIN_W, WIN_H, "MiMail", nil, nil)
-	if win == nil {
-		fmt.eprintln("mimail: failed to create window")
-		return
+	defer ui.window_destroy(&win_state)
+	win := win_state.handle
+	th := win_state.th
+	fonts := win_state.fonts
+	if len(win_state.theme_note) > 0 {
+		fmt.eprintln("mimail theme:", win_state.theme_note)
 	}
-	defer glfw.DestroyWindow(win)
-	glfw.MakeContextCurrent(win)
-	glfw.SwapInterval(1)
-	glfw.SetWindowSizeLimits(win, 900, 600, glfw.DONT_CARE, glfw.DONT_CARE)
-	gl.load_up_to(3, 3, glfw.gl_set_proc_address)
-
-	ctx := ui.igCreateContext(nil)
-	defer ui.igDestroyContext(ctx)
-	ui.mi_io_setup(nil)
-	ui.mi_style_apply(1.0)
-	if !ui.ImGui_ImplGlfw_InitForOpenGL(cast(^ui.GLFWwindow)win, true) {
-		fmt.eprintln("mimail: failed to initialize the GLFW backend")
-		return
-	}
-	defer ui.ImGui_ImplGlfw_Shutdown()
-	if !ui.ImGui_ImplOpenGL3_Init("#version 330 core") {
-		fmt.eprintln("mimail: failed to initialize the OpenGL3 backend")
-		return
-	}
-	defer ui.ImGui_ImplOpenGL3_Shutdown()
-
-	theme, theme_note := ui.theme_config_load()
-	defer ui.terminal_theme_destroy(&theme)
-	th := ui.theme_init(theme)
-	ui.theme_apply_imgui(th)
-	if len(theme_note) > 0 {
-		fmt.eprintln("mimail theme:", theme_note)
-		delete(theme_note)
-	}
-
-	mono_px := MONO_PX
-	if theme.font_size > 0 {
-		mono_px = math.round(clamp(theme.font_size * (96.0 / 72.0) * 1.25, 10.0, 32.0))
-	}
-	fonts := ui.load_fonts(theme, ui.ui_text_px(UI_PX), mono_px)
 
 	app := Mimail_App{
 		th = th,
@@ -2182,29 +2125,20 @@ main :: proc() {
 	frames := 0
 	for !glfw.WindowShouldClose(win) {
 		glfw.PollEvents()
-		fw, fh := glfw.GetFramebufferSize(win)
-		if fw <= 0 || fh <= 0 do continue
+		fw, fh, frame_ok := ui.window_new_frame(&win_state)
+		if !frame_ok do continue
 
-		ui.ImGui_ImplOpenGL3_NewFrame()
-		ui.ImGui_ImplGlfw_NewFrame()
-		ui.igNewFrame()
 		ui.mi_io_display_size(&app.width, &app.height)
 		app.mouse = ui.igGetMousePos()
 		app.dt = min(ui.mi_io_dt(), 0.1)
 
-		gl.Viewport(0, 0, fw, fh)
-		gl.ClearColor(th.bg[0], th.bg[1], th.bg[2], 1.0)
-		gl.Clear(gl.COLOR_BUFFER_BIT)
-
 		mimail_frame(&app)
-		ui.igRender()
-		ui.ImGui_ImplOpenGL3_RenderDrawData(ui.igGetDrawData())
-		glfw.SwapBuffers(win)
+		ui.window_present(&win_state, true)
 		free_all(context.temp_allocator)
 
 		frames += 1
 		if len(shot) > 0 && frames >= 3 {
-			capture(fw, fh, shot)
+			ui.capture_framebuffer(fw, fh, shot)
 			break
 		}
 	}
