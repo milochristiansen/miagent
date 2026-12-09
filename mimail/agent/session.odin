@@ -10,6 +10,7 @@ import "core:time"
 import harness "../../src/harness"
 import shared_config "../../shared/config"
 import shared_sessions "../../shared/sessions"
+import textutil "../../shared/textutil"
 
 SESSION_EXT :: shared_sessions.SESSION_EXT
 
@@ -68,25 +69,7 @@ session_rename :: proc(path, new_name: string) -> (info: Session_Info, err: stri
 }
 
 sanitize_session_name :: proc(value: string) -> string {
-	b := strings.builder_make()
-	last_dash := false
-	for c in value {
-		alnum := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
-			(c >= '0' && c <= '9') || c == '_' || c == '-'
-		if alnum {
-			strings.write_rune(&b, c)
-			last_dash = false
-		} else if !last_dash && strings.builder_len(b) > 0 {
-			strings.write_byte(&b, '-')
-			last_dash = true
-		}
-	}
-	out := strings.to_string(b)
-	if len(out) == 0 {
-		delete(out)
-		return strings.clone("session")
-	}
-	return out
+	return textutil.slugify(value, "session", keep_ident = true)
 }
 
 session_items :: proc(path: string) -> ([]harness.StoredItem, string) {

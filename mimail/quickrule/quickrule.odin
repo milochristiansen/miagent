@@ -6,6 +6,7 @@ import "core:encoding/json"
 import "core:fmt"
 import "core:strings"
 import jsonutil "../../shared/jsonutil"
+import textutil "../../shared/textutil"
 import store "../store"
 
 Quick_Rule_Input :: struct {
@@ -213,7 +214,7 @@ js_value :: proc(v: json.Value) -> string {
 save :: proc(st: ^store.Store, input: Quick_Rule_Input) -> (id, source: string, err: string) {
 	compiled, cerr := compile(input.definition, input.name)
 	if len(cerr) > 0 do return "", "", cerr
-	id = len(input.id) > 0 ? strings.clone(input.id) : slugify(input.name)
+	id = len(input.id) > 0 ? strings.clone(input.id) : textutil.slugify(input.name, "quick-rule")
 	authority := input.authority
 	if len(authority) == 0 do authority = "floor"
 	author := input.author
@@ -236,26 +237,6 @@ save :: proc(st: ^store.Store, input: Quick_Rule_Input) -> (id, source: string, 
 	return id, compiled, ""
 }
 
-slugify :: proc(name: string) -> string {
-	b := strings.builder_make()
-	last_dash := false
-	for c in name {
-		is_alnum := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
-		if is_alnum {
-			strings.write_byte(&b, u8(c))
-			last_dash = false
-		} else if !last_dash && strings.builder_len(b) > 0 {
-			strings.write_byte(&b, '-')
-			last_dash = true
-		}
-	}
-	out := strings.to_string(b)
-	if len(out) == 0 {
-		delete(out)
-		return strings.clone("quick-rule")
-	}
-	return out
-}
 
 jstr :: jsonutil.str
 jbool :: jsonutil.boolean

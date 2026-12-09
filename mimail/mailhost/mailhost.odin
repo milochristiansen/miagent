@@ -10,6 +10,7 @@ import "core:strconv"
 import "core:strings"
 import code_runtime "../../code-runtime/odin"
 import jsonutil "../../shared/jsonutil"
+import textutil "../../shared/textutil"
 import store "../store"
 
 Undo_Kind :: enum {
@@ -339,7 +340,7 @@ dispatch :: proc(h: ^Host, method, raw_args: string) -> (result: string, err: st
 		trigger := jstr(arg(args, 2))
 		if len(name) == 0 || len(source) == 0 do return "", "saveProgram: name and source are required"
 		if len(trigger) == 0 do trigger = "ingest"
-		id := slugify(fmt.tprintf("agent-%s", name))
+		id := textutil.slugify(fmt.tprintf("agent-%s", name), "agent-rule")
 		defer delete(id)
 		uerr := store.store_upsert_rule(h.st, store.Rule_Row{
 			id = id, name = name, engine = "program", trigger = trigger,
@@ -371,7 +372,7 @@ dispatch :: proc(h: ^Host, method, raw_args: string) -> (result: string, err: st
 		name := jstr(arg(args, 0))
 		instruction := jstr(arg(args, 1))
 		if len(name) == 0 || len(instruction) == 0 do return "", "saveModelPolicy: name and instruction are required"
-		id := slugify(fmt.tprintf("policy-%s", name))
+		id := textutil.slugify(fmt.tprintf("policy-%s", name), "agent-rule")
 		defer delete(id)
 		def_obj := make(json.Object)
 		obj_set(&def_obj, "instruction", json.String(strings.clone(instruction)))
@@ -671,26 +672,6 @@ marshal_array :: proc(arr: json.Array) -> (string, string) {
 	return strings.clone(string(data)), ""
 }
 
-slugify :: proc(value: string) -> string {
-	b := strings.builder_make()
-	last_dash := false
-	for c in value {
-		alnum := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
-		if alnum {
-			strings.write_byte(&b, u8(c))
-			last_dash = false
-		} else if !last_dash && strings.builder_len(b) > 0 {
-			strings.write_byte(&b, '-')
-			last_dash = true
-		}
-	}
-	out := strings.to_string(b)
-	if len(out) == 0 {
-		delete(out)
-		return strings.clone("agent-rule")
-	}
-	return out
-}
 
 // function_docs is the model-facing signature reference. It is generated from
 // the same host surface the callback enforces.

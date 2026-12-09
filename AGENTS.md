@@ -170,6 +170,7 @@ shared/
   sessions/names.odin shared gui-sessions.json schema/load/save for both apps
   sessions/scan.odin  shared JSONL session discovery and ordering
   jsonutil/       package `jsonutil`: tolerant JSON value/object accessors
+  textutil/       package `textutil`: stable slug/identifier helpers
   ui/             package `ui`: theme, terminal palette, draw helpers, ImGui bindings, fonts
     theme_config.odin  built-in palette/font + theme.json overrides
     theme.odin      derived UI palette + ImGui style
