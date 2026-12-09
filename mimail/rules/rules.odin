@@ -6,6 +6,7 @@ package rules
 import "core:encoding/json"
 import "core:fmt"
 import "core:strings"
+import jsonutil "../../shared/jsonutil"
 import "core:time"
 import code_runtime "../../code-runtime/odin"
 import mailhost "../mailhost"
@@ -369,21 +370,6 @@ destroy_input :: proc(input: ^Rule_Input) {
 	input^ = {}
 }
 
-jstr :: proc(v: json.Value) -> string {
-	#partial switch x in v {
-	case json.String: return string(x)
-	case: return ""
-	}
-}
-
-jbool :: proc(v: json.Value) -> bool {
-	#partial switch x in v {
-	case json.Boolean: return bool(x)
-	case: return false
-	}
-}
-
-jget :: proc(o: json.Object, key: string) -> json.Value {
-	if v, ok := o[key]; ok do return v
-	return nil
-}
+jstr :: jsonutil.str
+jbool :: jsonutil.boolean
+jget :: jsonutil.get

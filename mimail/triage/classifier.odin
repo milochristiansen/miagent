@@ -10,6 +10,7 @@ import "core:strconv"
 import "core:strings"
 import "core:time"
 import clef "../clef"
+import jsonutil "../../shared/jsonutil"
 import store "../store"
 
 TOKEN_BUDGET_DEFAULT :: 500_000
@@ -314,29 +315,7 @@ truncate :: proc(value: string, max: int) -> string {
 	return strings.clone(v)
 }
 
-obj_set :: proc(o: ^json.Object, key: string, value: json.Value) {
-	o[strings.clone(key)] = value
-}
-
-jstr :: proc(v: json.Value) -> string {
-	#partial switch x in v {
-	case json.String: return string(x)
-	case: return ""
-	}
-}
-
-jint :: proc(v: json.Value) -> i64 {
-	#partial switch x in v {
-	case json.Integer: return i64(x)
-	case json.Float: return i64(x)
-	case: return 0
-	}
-}
-
-jfloat :: proc(v: json.Value) -> f32 {
-	#partial switch x in v {
-	case json.Float: return f32(x)
-	case json.Integer: return f32(x)
-	case: return 0
-	}
-}
+obj_set :: jsonutil.set
+jstr :: jsonutil.str
+jint :: jsonutil.integer
+jfloat :: jsonutil.number_f32

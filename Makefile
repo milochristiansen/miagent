@@ -157,6 +157,7 @@ test: all test-install $(CODE_RUNTIME_LIB) $(MIMAIL_LIB)
 	$(ODIN) test shared/markdown -extra-linker-flags:"$(LDFLAGS)"
 	$(ODIN) test shared/turnview -extra-linker-flags:"$(LDFLAGS)"
 	$(ODIN) test shared/sessions
+	$(ODIN) test shared/jsonutil
 	$(ODIN) test mimail/store -extra-linker-flags:"-lsqlite3"
 	$(ODIN) test mimail/maildir
 	$(ODIN) test mimail/mime

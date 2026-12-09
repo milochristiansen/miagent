@@ -9,6 +9,7 @@ import "core:fmt"
 import "core:strconv"
 import "core:strings"
 import code_runtime "../../code-runtime/odin"
+import jsonutil "../../shared/jsonutil"
 import store "../store"
 
 Undo_Kind :: enum {
@@ -556,48 +557,16 @@ apply_undo_json :: proc(st: ^store.Store, data: string) -> string {
 
 // --- JSON helpers ----------------------------------------------------------
 
-obj_set :: proc(o: ^json.Object, key: string, value: json.Value) {
-	o[strings.clone(key)] = value
-}
+obj_set :: jsonutil.set
+jstr :: jsonutil.str
+jint :: jsonutil.integer
+jfloat :: jsonutil.number_f32
+jbool :: jsonutil.boolean
+jget :: jsonutil.get
 
 arg :: proc(args: json.Array, index: int) -> json.Value {
 	if index < 0 || index >= len(args) do return nil
 	return args[index]
-}
-
-jstr :: proc(v: json.Value) -> string {
-	#partial switch x in v {
-	case json.String: return string(x)
-	case: return ""
-	}
-}
-
-jint :: proc(v: json.Value) -> i64 {
-	#partial switch x in v {
-	case json.Integer: return i64(x)
-	case json.Float: return i64(x)
-	case: return 0
-	}
-}
-
-jfloat :: proc(v: json.Value) -> f32 {
-	#partial switch x in v {
-	case json.Float: return f32(x)
-	case json.Integer: return f32(x)
-	case: return 0
-	}
-}
-
-jbool :: proc(v: json.Value) -> bool {
-	#partial switch x in v {
-	case json.Boolean: return bool(x)
-	case: return false
-	}
-}
-
-jget :: proc(o: json.Object, key: string) -> json.Value {
-	if v, ok := o[key]; ok do return v
-	return nil
 }
 
 message_id :: proc(v: json.Value) -> (i64, bool) {

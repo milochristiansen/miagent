@@ -9,6 +9,7 @@ import "base:runtime"
 import "core:fmt"
 import "core:slice"
 import "core:strings"
+import jsonutil "../../shared/jsonutil"
 
 MI_HTTP_Write_Fn :: #type proc "c" (userdata: rawptr, data: cstring, size: uint) -> uint
 
@@ -69,44 +70,13 @@ responses_url :: proc(base_url: string) -> string {
 
 // --- JSON helpers ----------------------------------------------------------
 
-jget :: proc(o: json.Object, key: string) -> json.Value {
-	if v, ok := o[key]; ok do return v
-	return nil
-}
-
-jstr :: proc(v: json.Value) -> string {
-	#partial switch x in v {
-	case json.String: return string(x)
-	case: return ""
-	}
-}
-
+jget :: jsonutil.get
+jstr :: jsonutil.str
+jobj :: jsonutil.object
+jarr :: jsonutil.array
+obj_set :: jsonutil.set
 jint :: proc(v: json.Value) -> int {
-	#partial switch x in v {
-	case json.Integer: return int(x)
-	case json.Float: return int(x)
-	case: return 0
-	}
-}
-
-jobj :: proc(v: json.Value) -> (json.Object, bool) {
-	#partial switch x in v {
-	case json.Object: return x, true
-	case: return nil, false
-	}
-}
-
-jarr :: proc(v: json.Value) -> (json.Array, bool) {
-	#partial switch x in v {
-	case json.Array: return x, true
-	case: return nil, false
-	}
-}
-
-obj_set :: proc(o: ^json.Object, key: string, value: json.Value) {
-	// json.destroy_value frees object keys; they must be owned by the object,
-	// not pointers into string literals.
-	o[strings.clone(key)] = value
+	return int(jsonutil.integer(v))
 }
 
 str_value :: proc(s: string) -> json.Value {

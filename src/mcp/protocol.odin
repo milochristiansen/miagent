@@ -3,6 +3,7 @@ package mcp
 import "core:encoding/json"
 import "core:fmt"
 import "core:strings"
+import jsonutil "../../shared/jsonutil"
 
 JSONRPC_VERSION :: "2.0"
 PROTOCOL_VERSION :: "2025-06-18"
@@ -128,61 +129,20 @@ jsonrpc_result_response :: proc(id: json.Value, result: json.Value) -> string {
 	return string(data)
 }
 
-jget :: proc(o: json.Object, key: string) -> json.Value {
-	if v, ok := o[key]; ok do return v
-	return nil
-}
-
-jstr :: proc(v: json.Value) -> string {
-	#partial switch x in v {
-	case json.String: return string(x)
-	case: return ""
-	}
-}
-
+jget :: jsonutil.get
+jstr :: jsonutil.str
+jbool :: jsonutil.boolean
+jobj :: jsonutil.object
+jarr :: jsonutil.array
+is_null :: jsonutil.is_null
+obj_set :: jsonutil.set
 jint :: proc(v: json.Value) -> int {
-	#partial switch x in v {
-	case json.Integer: return int(x)
-	case json.Float: return int(x)
-	case: return 0
-	}
+	return int(jsonutil.integer(v))
 }
-
-jbool :: proc(v: json.Value) -> bool {
-	#partial switch x in v {
-	case json.Boolean: return bool(x)
-	case: return false
-	}
-}
-
-jobj :: proc(v: json.Value) -> (json.Object, bool) {
-	#partial switch x in v {
-	case json.Object: return x, true
-	case: return nil, false
-	}
-}
-
-is_null :: proc(v: json.Value) -> bool {
-	#partial switch _ in v {
-	case json.Null: return true
-	case: return false
-	}
-}
-
-jarr :: proc(v: json.Value) -> (json.Array, bool) {
-	#partial switch x in v {
-	case json.Array: return x, true
-	case: return nil, false
-	}
-}
-
-obj_set :: proc(o: ^json.Object, key: string, value: json.Value) {
-	o[strings.clone(key)] = value
-}
-
 str_value :: proc(s: string) -> json.Value { return json.String(strings.clone(s)) }
 int_value :: proc(n: int) -> json.Value { return json.Integer(n) }
 bool_value :: proc(b: bool) -> json.Value { return json.Boolean(b) }
+
 
 id_string :: proc(v: json.Value) -> string {
 	#partial switch x in v {

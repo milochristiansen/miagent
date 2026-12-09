@@ -10,6 +10,7 @@ import "core:strings"
 import "core:time"
 import code_runtime "../../code-runtime/odin"
 import harness "../../src/harness"
+import jsonutil "../../shared/jsonutil"
 import mailhost "../mailhost"
 import rules "../rules"
 import store "../store"
@@ -225,9 +226,7 @@ result_error :: proc(body: string) -> string {
 	return strings.clone("agent program failed")
 }
 
-obj_set :: proc(o: ^json.Object, key: string, value: json.Value) {
-	o[strings.clone(key)] = value
-}
+obj_set :: jsonutil.set
 
 export_session_markdown :: proc(st: ^store.Store, session_id: i64, title: string) -> (body, err: string) {
 	events, eerr := store.store_agent_events_for_session(st, session_id)
