@@ -380,7 +380,7 @@ Mimail_App :: struct {
 	agent_view:  turnview.Conversation_View,
 	agent_input: [2048]u8,
 	agent_note:  string,
-	agent_session_id: i64,
+	agent_session_path: string,
 	agent_session_title: string,
 	agent_title_edit: bool,
 	agent_title_buf: [128]u8,
@@ -403,14 +403,14 @@ Agent_Job :: struct {
 	err:        string,
 	st:         ^store.Store,
 	account_id: i64,
-	session_id: i64,
+	session_path: string,
 	project_dir: string,
 	prompt:     string,
 	context_json: string,
 }
 
 agent_worker :: proc(job: ^Agent_Job) {
-	turn, err := agent.run_turn_in_session(job.st, job.account_id, job.session_id,
+	turn, err := agent.run_turn_in_path(job.st, job.account_id, job.session_path,
 		job.project_dir, job.prompt, job.context_json)
 	sync.mutex_lock(&job.mutex)
 	job.turn = turn
@@ -425,6 +425,7 @@ agent_job_destroy :: proc(job: ^Agent_Job, destroy_turn: bool) {
 		thread.destroy(job.thread)
 	}
 	delete(job.project_dir)
+	delete(job.session_path)
 	delete(job.prompt)
 	delete(job.context_json)
 	if destroy_turn do agent.turn_destroy(&job.turn)
@@ -832,6 +833,7 @@ generate_daily_brief :: proc(app: ^Mimail_App) {
 	if len(err) > 0 {
 		delete(app.brief_note)
 		delete(app.agent_session_title)
+		delete(app.agent_session_path)
 		delete(app.agent_note)
 		delete(app.draft_subject)
 		delete(app.draft_note)
@@ -1459,60 +1461,6 @@ agent_context_json :: proc(app: ^Mimail_App) -> string {
 	return strings.clone(string(data))
 }
 
-ensure_agent_session :: proc(app: ^Mimail_App) {
-	if app.agent_session_id > 0 || !app.store_ready do return
-	title := fmt.tprintf("Agent session %s", format_mail_time(time.to_unix_seconds(time.now())))
-	id, err := store.store_create_agent_session(&app.db, title, os.get_env("MIMAIL_AGENT_MODEL", context.temp_allocator))
-	if len(err) > 0 {
-		delete(app.agent_note)
-		app.agent_note = err
-		return
-	}
-	app.agent_session_id = id
-	if len(app.agent_session_title) > 0 do delete(app.agent_session_title)
-	app.agent_session_title = fmt.aprintf("Session %d", id)
-}
-
-new_agent_session :: proc(app: ^Mimail_App) {
-	turnview.view_clear_messages(&app.agent_view)
-	app.agent_session_id = 0
-	app.agent_draft_id = 0
-	app.draft_editor_open = false
-	if len(app.agent_session_title) > 0 do delete(app.agent_session_title)
-	app.agent_session_title = ""
-	delete(app.agent_note)
-	app.agent_note = ""
-	ensure_agent_session(app)
-}
-
-export_agent_session :: proc(app: ^Mimail_App) {
-	if app.agent_session_id <= 0 do return
-	body, err := agent.export_session_markdown(&app.db, app.agent_session_id,
-		len(app.agent_session_title) > 0 ? app.agent_session_title : "MiMail agent session")
-	if len(err) > 0 {
-		delete(app.agent_note)
-		app.agent_note = err
-		return
-	}
-	defer delete(body)
-	dir := fmt.aprintf("%s/exports", app.data_dir)
-	defer delete(dir)
-	if derr := os.make_directory_all(dir); derr != nil && !os.exists(dir) {
-		delete(app.agent_note)
-		app.agent_note = fmt.aprintf("Export: %v", derr)
-		return
-	}
-	path := fmt.aprintf("%s/session-%d.md", dir, app.agent_session_id)
-	defer delete(path)
-	if werr := os.write_entire_file(path, body); werr != nil {
-		delete(app.agent_note)
-		app.agent_note = fmt.aprintf("Export: %v", werr)
-		return
-	}
-	delete(app.agent_note)
-	app.agent_note = fmt.aprintf("Exported to %s", path)
-}
-
 extract_draft_id :: proc(body: string) -> i64 {
 	value, err := json.parse_string(body)
 	if err != nil do return 0
@@ -1547,6 +1495,86 @@ load_agent_draft :: proc(app: ^Mimail_App) {
 	quick_buf_set(app.draft_body[:], row.body_text)
 }
 
+load_agent_session :: proc(app: ^Mimail_App) {
+	if len(app.agent_session_path) == 0 do return
+	items, err := agent.session_items(app.agent_session_path)
+	if len(err) > 0 {
+		delete(app.agent_note)
+		app.agent_note = err
+		return
+	}
+	turnview.view_clear_messages(&app.agent_view)
+	turnview.view_load_history(&app.agent_view, items, app.agent_session_path)
+	agent.session_items_destroy(items)
+}
+
+ensure_agent_session :: proc(app: ^Mimail_App) {
+	if len(app.agent_session_path) > 0 do return
+	if latest, found, err := agent.session_latest(); len(err) > 0 {
+		delete(app.agent_note)
+		app.agent_note = err
+		return
+	} else if found {
+		delete(app.agent_session_path)
+		delete(app.agent_session_title)
+		app.agent_session_path = strings.clone(latest.path)
+		app.agent_session_title = agent.session_title(latest.path)
+		load_agent_session(app)
+		return
+	}
+	info, nerr := agent.session_new()
+	if len(nerr) > 0 {
+		delete(app.agent_note)
+		app.agent_note = nerr
+		return
+	}
+	app.agent_session_path = info.path
+	app.agent_session_title = info.name
+	turnview.view_clear_messages(&app.agent_view)
+}
+
+new_agent_session :: proc(app: ^Mimail_App) {
+	turnview.view_clear_messages(&app.agent_view)
+	delete(app.agent_session_path)
+	delete(app.agent_session_title)
+	app.agent_session_path = ""
+	app.agent_session_title = ""
+	app.agent_draft_id = 0
+	app.draft_editor_open = false
+	delete(app.agent_note)
+	app.agent_note = ""
+	ensure_agent_session(app)
+}
+
+export_agent_session :: proc(app: ^Mimail_App) {
+	if len(app.agent_session_path) == 0 do return
+	body, err := agent.session_export_markdown(app.agent_session_path,
+		len(app.agent_session_title) > 0 ? app.agent_session_title : "MiMail agent session")
+	if len(err) > 0 {
+		delete(app.agent_note)
+		app.agent_note = err
+		return
+	}
+	defer delete(body)
+	dir := fmt.aprintf("%s/exports", app.data_dir)
+	defer delete(dir)
+	if derr := os.make_directory_all(dir); derr != nil && !os.exists(dir) {
+		delete(app.agent_note)
+		app.agent_note = fmt.aprintf("Export: %v", derr)
+		return
+	}
+	name := len(app.agent_session_title) > 0 ? app.agent_session_title : "session"
+	path := fmt.aprintf("%s/%s.md", dir, name)
+	defer delete(path)
+	if werr := os.write_entire_file(path, body); werr != nil {
+		delete(app.agent_note)
+		app.agent_note = fmt.aprintf("Export: %v", werr)
+		return
+	}
+	delete(app.agent_note)
+	app.agent_note = fmt.aprintf("Exported to %s", path)
+}
+
 submit_agent :: proc(app: ^Mimail_App) {
 	prompt := strings.trim_space(quick_buf_string(app.agent_input[:]))
 	if len(prompt) == 0 || !app.store_ready || app.agent_running do return
@@ -1555,17 +1583,23 @@ submit_agent :: proc(app: ^Mimail_App) {
 	delete(app.draft_subject)
 	app.draft_subject = ""
 	turnview.view_add_user(&app.agent_view, prompt)
+	if len(app.agent_session_title) == 0 || strings.has_prefix(app.agent_session_title, "session-") {
+		delete(app.agent_session_title)
+		title := strings.trim_space(prompt)
+		if len(title) > 56 do title = title[:56]
+		app.agent_session_title = strings.clone(title)
+	}
 	ctx_json := agent_context_json(app)
 	job := new(Agent_Job)
 	job.st = &app.db
 	job.account_id = app.account_id
-	job.session_id = app.agent_session_id
+	job.session_path = strings.clone(app.agent_session_path)
 	job.project_dir = strings.clone(app.data_dir)
 	job.prompt = strings.clone(prompt)
 	job.context_json = ctx_json
 	job.thread = thread.create_and_start_with_poly_data(job, agent_worker)
 	if job.thread == nil {
-		delete(job.project_dir); delete(job.prompt); delete(job.context_json); free(job)
+		delete(job.project_dir); delete(job.session_path); delete(job.prompt); delete(job.context_json); free(job)
 		turnview.view_add_error(&app.agent_view, "Could not start agent worker")
 		return
 	}
@@ -1593,14 +1627,15 @@ draw_agent :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 		quick_input("##agent-title", app.agent_title_buf[:], x + 108, 52, 190)
 		if ui.button(list, ui.zstr("##agent-title-save"), ui.rect(x + 304, 52, 54, 24), "Save", f.ui, 10.5,
 			th.bg, th.accent, th.accent_hi, th.accent_hi, 4) {
-			title := strings.clone(quick_buf_string(app.agent_title_buf[:]))
-			if err := store.store_rename_agent_session(&app.db, app.agent_session_id, title); len(err) > 0 {
+			title := quick_buf_string(app.agent_title_buf[:])
+			if info, err := agent.session_rename(app.agent_session_path, title); len(err) > 0 {
 				delete(app.agent_note)
 				app.agent_note = err
-				delete(title)
 			} else {
-				if len(app.agent_session_title) > 0 do delete(app.agent_session_title)
-				app.agent_session_title = title
+				delete(app.agent_session_path)
+				delete(app.agent_session_title)
+				app.agent_session_path = info.path
+				app.agent_session_title = info.name
 				app.agent_title_edit = false
 			}
 		}
@@ -2095,6 +2130,7 @@ main :: proc() {
 		}
 	}
 	load_messages(&app)
+	ensure_agent_session(&app)
 	if prompt := os.get_env("MIMAIL_AGENT_PROMPT", context.temp_allocator); len(prompt) > 0 && app.store_ready {
 		quick_buf_set(app.agent_input[:], prompt)
 		submit_agent(&app)

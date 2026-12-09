@@ -2,21 +2,23 @@ package agent
 
 import "core:fmt"
 import "core:strings"
+import "core:os"
 import "core:testing"
+import harness "../../src/harness"
 import store "../store"
 
 Fake :: struct {
 	reply: string,
 }
 
-fake_complete :: proc(project_dir, model, system, prompt: string, max_tokens: int, user_data: rawptr) -> (string, string) {
+fake_complete :: proc(project_dir, model, system, prompt: string, max_tokens: int, user_data: rawptr) -> (string, string, harness.Usage) {
 	_ = project_dir
 	_ = model
 	_ = system
 	_ = prompt
 	_ = max_tokens
 	f := cast(^Fake)user_data
-	return strings.clone(f.reply), ""
+	return strings.clone(f.reply), "", harness.Usage{}
 }
 
 fixture :: proc(t: ^testing.T) -> (store.Store, i64, i64, i64, bool) {
@@ -130,15 +132,33 @@ test_agent_session_export :: proc(t: ^testing.T) {
 	st, account, thread, message, ok := fixture(t)
 	if !ok do return
 	defer store.store_close(&st)
-	session_id, serr := store.store_create_agent_session(&st, "Test session", "fake")
+	root := fmt.tprintf("/tmp/mimail-agent-session-%d", os.get_pid())
+	os.remove_all(root)
+	defer os.remove_all(root)
+	old, had_old := os.lookup_env("MIAGENT_CONFIG_DIR", context.temp_allocator)
+	defer {
+		if had_old {
+			_ = os.set_env("MIAGENT_CONFIG_DIR", old)
+		} else {
+			os.unset_env("MIAGENT_CONFIG_DIR")
+		}
+	}
+	_ = os.set_env("MIAGENT_CONFIG_DIR", root)
+	session, serr := session_new()
 	testing.expect_value(t, serr, "")
+	defer delete(session.path)
+	defer delete(session.name)
 	ctx := strings.concatenate({`{"message_id":"`, fmt.tprintf("%d", message), `","thread_id":"`, fmt.tprintf("%d", thread), `"}`})
 	defer delete(ctx)
 	f := Fake{reply = "Doing it.\n```js\nconst m = await mail.getMessage(input.context.message_id);\nawait mail.label(m.id, [\"session\"]);\nreturn { ok: true };\n```"}
-	turn, err := run_turn_in_session(&st, account, session_id, ".", "label this", ctx, fake_complete, &f)
+	turn, err := run_turn_in_path(&st, account, session.path, ".", "label this", ctx, fake_complete, &f)
 	defer turn_destroy(&turn)
 	testing.expect_value(t, err, "")
-	body, eerr := export_session_markdown(&st, session_id, "Test session")
+	items, ierr := session_items(session.path)
+	defer harness.harness_free_items(items)
+	testing.expect_value(t, ierr, "")
+	testing.expect(t, len(items) >= 4)
+	body, eerr := session_export_markdown(session.path, "Test session")
 	defer delete(body)
 	testing.expect_value(t, eerr, "")
 	testing.expect(t, strings.contains(body, "Test session"))

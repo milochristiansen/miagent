@@ -14,12 +14,12 @@ import mailhost "../mailhost"
 import rules "../rules"
 import store "../store"
 
-Complete :: proc(project_dir, model, system, prompt: string, max_tokens: int, user_data: rawptr) -> (text, err: string)
+Complete :: proc(project_dir, model, system, prompt: string, max_tokens: int, user_data: rawptr) -> (text, err: string, usage: harness.Usage)
 
-default_complete :: proc(project_dir, model, system, prompt: string, max_tokens: int, user_data: rawptr) -> (string, string) {
+default_complete :: proc(project_dir, model, system, prompt: string, max_tokens: int, user_data: rawptr) -> (string, string, harness.Usage) {
 	_ = user_data
 	res := harness.harness_complete_in(project_dir, model, system, prompt, max_tokens)
-	return res.text, res.err
+	return res.text, res.err, res.usage
 }
 
 Turn :: struct {
@@ -32,6 +32,7 @@ Turn :: struct {
 	undo_token:      string,
 	error:           string,
 	host_calls:      int,
+	usage:           harness.Usage,
 }
 
 turn_destroy :: proc(t: ^Turn) {
@@ -53,13 +54,13 @@ run_turn :: proc(
 	complete: Complete = default_complete,
 	user_data: rawptr = nil,
 ) -> (turn: Turn, err: string) {
-	return run_turn_in_session(st, account_id, 0, project_dir, prompt, context_json, complete, user_data)
+	return run_turn_in_path(st, account_id, "", project_dir, prompt, context_json, complete, user_data)
 }
 
-run_turn_in_session :: proc(
+run_turn_in_path :: proc(
 	st: ^store.Store,
-	account_id, session_id: i64,
-	project_dir, prompt, context_json: string,
+	account_id: i64,
+	session_path, project_dir, prompt, context_json: string,
 	complete: Complete = default_complete,
 	user_data: rawptr = nil,
 ) -> (turn: Turn, err: string) {
@@ -80,9 +81,10 @@ calls and must return a JSON-serializable value.`, mailhost.function_docs())
 
 	user_prompt := fmt.aprintf("User request:\n%s\n\nContext JSON:\n%s", prompt, context_json)
 	defer delete(user_prompt)
-	text, cerr := complete(project_dir, model, system, user_prompt, 3000, user_data)
+	text, cerr, usage := complete(project_dir, model, system, user_prompt, 3000, user_data)
 	if len(cerr) > 0 do return {}, cerr
 	defer delete(text)
+	turn.usage = usage
 
 	turn.explanation, turn.program, err = extract_program(text)
 	if len(err) > 0 {
@@ -127,9 +129,8 @@ calls and must return a JSON-serializable value.`, mailhost.function_docs())
 		turn.error = result_error(turn.result_json)
 	}
 
-	if _, aerr := store.store_record_agent_event(st, store.Agent_Event_Input{
+	_, _ = store.store_record_agent_event(st, store.Agent_Event_Input{
 		at = time.to_unix_seconds(time.now()),
-		session_id = session_id,
 		kind = "code_run",
 		trigger = "agent",
 		run_id = turn.run_id,
@@ -139,8 +140,9 @@ calls and must return a JSON-serializable value.`, mailhost.function_docs())
 		result_json = turn.result_json,
 		host_calls_json = turn.host_calls_json,
 		undo_token = turn.undo_token,
-	}); len(aerr) > 0 {
-		turn.error = aerr
+	})
+	if serr := session_append_turn(session_path, prompt, turn); len(serr) > 0 && len(turn.error) == 0 {
+		turn.error = serr
 	}
 	return turn, ""
 }
