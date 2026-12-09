@@ -46,12 +46,18 @@ Host :: struct {
 	last_error: string,
 	allocator:  runtime.Allocator,
 	dry_run:    bool,
+	allow_meta: bool,
+	rule_test_cb: Rule_Test_Callback,
+	rule_test_user_data: rawptr,
 }
 
-host_init :: proc(st: ^store.Store, account_id: i64, run_id, rule_id: string, dry_run := false) -> Host {
+Rule_Test_Callback :: proc(user_data: rawptr, rule_source: string, limit: int) -> (body, err: string)
+
+host_init :: proc(st: ^store.Store, account_id: i64, run_id, rule_id: string, dry_run := false, allow_meta := false) -> Host {
 	allocator := context.allocator
 	return Host{
 		dry_run = dry_run,
+		allow_meta = allow_meta,
 		st = st,
 		account_id = account_id,
 		run_id = strings.clone(run_id, allocator),
@@ -325,6 +331,103 @@ dispatch :: proc(h: ^Host, method, raw_args: string) -> (result: string, err: st
 		obj_set(&obj, "id", json.Integer(id))
 		obj_set(&obj, "status", json.String(strings.clone("draft")))
 		return marshal_object(obj)
+	case "mail.saveProgram":
+		if !h.allow_meta do return "", "saveProgram is agent-only"
+		name := jstr(arg(args, 0))
+		source := jstr(arg(args, 1))
+		trigger := jstr(arg(args, 2))
+		if len(name) == 0 || len(source) == 0 do return "", "saveProgram: name and source are required"
+		if len(trigger) == 0 do trigger = "ingest"
+		id := slugify(fmt.tprintf("agent-%s", name))
+		defer delete(id)
+		uerr := store.store_upsert_rule(h.st, store.Rule_Row{
+			id = id, name = name, engine = "program", trigger = trigger,
+			runtime = "psychoscript", enabled = false, sort_order = 100,
+			authority = "floor", source = source, version = 1, author = "agent",
+		})
+		if len(uerr) > 0 do return "", uerr
+		obj := make(json.Object)
+		obj_set(&obj, "ok", json.Boolean(true))
+		obj_set(&obj, "id", json.String(strings.clone(id)))
+		obj_set(&obj, "enabled", json.Boolean(false))
+		return marshal_object(obj)
+	case "mail.updateProgram":
+		if !h.allow_meta do return "", "updateProgram is agent-only"
+		id := jstr(arg(args, 0))
+		source := jstr(arg(args, 1))
+		if len(id) == 0 || len(source) == 0 do return "", "updateProgram: id and source are required"
+		existing, found, gerr := store.store_get_rule_by_id(h.st, id)
+		if len(gerr) > 0 do return "", gerr
+		if !found do return "", "updateProgram: rule not found"
+		defer store.rule_row_destroy(&existing)
+		existing.source = source
+		existing.enabled = false
+		existing.author = "agent"
+		if uerr := store.store_upsert_rule(h.st, existing); len(uerr) > 0 do return "", uerr
+		return ok_object(0)
+	case "mail.saveModelPolicy":
+		if !h.allow_meta do return "", "saveModelPolicy is agent-only"
+		name := jstr(arg(args, 0))
+		instruction := jstr(arg(args, 1))
+		if len(name) == 0 || len(instruction) == 0 do return "", "saveModelPolicy: name and instruction are required"
+		id := slugify(fmt.tprintf("policy-%s", name))
+		defer delete(id)
+		def_obj := make(json.Object)
+		obj_set(&def_obj, "instruction", json.String(strings.clone(instruction)))
+		definition, derr := json.marshal(def_obj)
+		json.destroy_value(def_obj)
+		if derr != nil do return "", "encoding model policy failed"
+		defer delete(definition)
+		uerr := store.store_upsert_rule(h.st, store.Rule_Row{
+			id = id, name = name, engine = "model", trigger = "ingest",
+			runtime = "none", enabled = true, sort_order = 100,
+			authority = "hint", definition = string(definition), source = "",
+			version = 1, author = "agent",
+		})
+		if len(uerr) > 0 do return "", uerr
+		obj := make(json.Object)
+		obj_set(&obj, "ok", json.Boolean(true))
+		obj_set(&obj, "id", json.String(strings.clone(id)))
+		return marshal_object(obj)
+	case "mail.enableRule", "mail.disableRule":
+		if !h.allow_meta do return "", "rule enable/disable is agent-only"
+		id := jstr(arg(args, 0))
+		if len(id) == 0 do return "", "enableRule/disableRule: id is required"
+		if uerr := store.store_set_rule_enabled(h.st, id, method == "mail.enableRule"); len(uerr) > 0 do return "", uerr
+		obj := make(json.Object)
+		obj_set(&obj, "ok", json.Boolean(true))
+		obj_set(&obj, "id", json.String(strings.clone(id)))
+		obj_set(&obj, "enabled", json.Boolean(method == "mail.enableRule"))
+		return marshal_object(obj)
+	case "mail.runRuleTests":
+		if !h.allow_meta do return "", "runRuleTests is agent-only"
+		if h.rule_test_cb == nil do return "", "runRuleTests is not configured"
+		subject := jstr(arg(args, 0))
+		if len(subject) == 0 do return "", "runRuleTests: rule id or source is required"
+		limit := int(jint(arg(args, 1)))
+		if limit <= 0 do limit = 20
+		return h.rule_test_cb(h.rule_test_user_data, subject, limit)
+	case "mail.explainRule":
+		if !h.allow_meta do return "", "explainRule is agent-only"
+		id := jstr(arg(args, 0))
+		row, found, gerr := store.store_get_rule_by_id(h.st, id)
+		if len(gerr) > 0 do return "", gerr
+		if !found do return "", "explainRule: rule not found"
+		defer store.rule_row_destroy(&row)
+		obj := make(json.Object)
+		obj_set(&obj, "id", json.String(strings.clone(row.id)))
+		obj_set(&obj, "name", json.String(strings.clone(row.name)))
+		obj_set(&obj, "engine", json.String(strings.clone(row.engine)))
+		obj_set(&obj, "trigger", json.String(strings.clone(row.trigger)))
+		obj_set(&obj, "authority", json.String(strings.clone(row.authority)))
+		obj_set(&obj, "enabled", json.Boolean(row.enabled))
+		obj_set(&obj, "version", json.Integer(row.version))
+		obj_set(&obj, "runs", json.Integer(row.runs))
+		obj_set(&obj, "matches", json.Integer(row.matches))
+		obj_set(&obj, "errors", json.Integer(row.errors))
+		obj_set(&obj, "source", json.String(strings.clone(row.source)))
+		obj_set(&obj, "test_summary", json.String(strings.clone(row.test_summary)))
+		return marshal_object(obj)
 	case "mail.listRules":
 		rules, rerr := store.store_list_ingest_rules(h.st)
 		if len(rerr) > 0 do return "", rerr
@@ -469,6 +572,22 @@ jstr :: proc(v: json.Value) -> string {
 	}
 }
 
+jint :: proc(v: json.Value) -> i64 {
+	#partial switch x in v {
+	case json.Integer: return i64(x)
+	case json.Float: return i64(x)
+	case: return 0
+	}
+}
+
+jfloat :: proc(v: json.Value) -> f32 {
+	#partial switch x in v {
+	case json.Float: return f32(x)
+	case json.Integer: return f32(x)
+	case: return 0
+	}
+}
+
 jbool :: proc(v: json.Value) -> bool {
 	#partial switch x in v {
 	case json.Boolean: return bool(x)
@@ -583,6 +702,27 @@ marshal_array :: proc(arr: json.Array) -> (string, string) {
 	return strings.clone(string(data)), ""
 }
 
+slugify :: proc(value: string) -> string {
+	b := strings.builder_make()
+	last_dash := false
+	for c in value {
+		alnum := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+		if alnum {
+			strings.write_byte(&b, u8(c))
+			last_dash = false
+		} else if !last_dash && strings.builder_len(b) > 0 {
+			strings.write_byte(&b, '-')
+			last_dash = true
+		}
+	}
+	out := strings.to_string(b)
+	if len(out) == 0 {
+		delete(out)
+		return strings.clone("agent-rule")
+	}
+	return out
+}
+
 // function_docs is the model-facing signature reference. It is generated from
 // the same host surface the callback enforces.
 function_docs :: proc() -> string {
@@ -602,5 +742,11 @@ mail.setPriority(messageId, priority) -> {ok,id}
 mail.createLabel(name) -> {ok,name}
 mail.createDraft({thread_id?,subject?,body_text?}) -> {ok,id,status}
 mail.draftReply(threadId, {body_text?}) -> {ok,id,status}
+mail.saveProgram(name, source, trigger?) -> {ok,id,enabled:false}
+mail.updateProgram(id, source) -> {ok}
+mail.saveModelPolicy(name, instruction) -> {ok,id}
+mail.enableRule(id) / mail.disableRule(id) -> {ok,id,enabled}
+mail.runRuleTests(ruleIdOrSource, limit?) -> {summary,matched,errors}
+mail.explainRule(id) -> {id,name,engine,trigger,authority,enabled,source,...}
 No send, purge, shell, HTTP, or file I/O functions exist.`
 }

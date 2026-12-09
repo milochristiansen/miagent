@@ -11,6 +11,7 @@ import "core:time"
 import code_runtime "../../code-runtime/odin"
 import harness "../../src/harness"
 import mailhost "../mailhost"
+import rules "../rules"
 import store "../store"
 
 Complete :: proc(project_dir, model, system, prompt: string, max_tokens: int, user_data: rawptr) -> (text, err: string)
@@ -48,6 +49,16 @@ turn_destroy :: proc(t: ^Turn) {
 run_turn :: proc(
 	st: ^store.Store,
 	account_id: i64,
+	project_dir, prompt, context_json: string,
+	complete: Complete = default_complete,
+	user_data: rawptr = nil,
+) -> (turn: Turn, err: string) {
+	return run_turn_in_session(st, account_id, 0, project_dir, prompt, context_json, complete, user_data)
+}
+
+run_turn_in_session :: proc(
+	st: ^store.Store,
+	account_id, session_id: i64,
 	project_dir, prompt, context_json: string,
 	complete: Complete = default_complete,
 	user_data: rawptr = nil,
@@ -96,7 +107,10 @@ calls and must return a JSON-serializable value.`, mailhost.function_docs())
 	turn.input_json = strings.clone(string(input_data))
 
 	turn.run_id = strings.clone(fmt.tprintf("agent-%d", time.to_unix_nanoseconds(time.now())))
-	host := mailhost.host_init(st, account_id, turn.run_id, "")
+	host := mailhost.host_init(st, account_id, turn.run_id, "", false, true)
+	test_state := Rule_Test_State{st = st, account_id = account_id}
+	host.rule_test_cb = test_rule_cb
+	host.rule_test_user_data = &test_state
 	defer mailhost.host_destroy(&host)
 	vm := code_runtime.run(turn.program, turn.input_json, mailhost.callback, &host, .Agent)
 	defer code_runtime.run_result_destroy(&vm)
@@ -115,6 +129,7 @@ calls and must return a JSON-serializable value.`, mailhost.function_docs())
 
 	if _, aerr := store.store_record_agent_event(st, store.Agent_Event_Input{
 		at = time.to_unix_seconds(time.now()),
+		session_id = session_id,
 		kind = "code_run",
 		trigger = "agent",
 		run_id = turn.run_id,
@@ -128,6 +143,43 @@ calls and must return a JSON-serializable value.`, mailhost.function_docs())
 		turn.error = aerr
 	}
 	return turn, ""
+}
+
+Rule_Test_State :: struct {
+	st:         ^store.Store,
+	account_id: i64,
+}
+
+test_rule_cb :: proc(user_data: rawptr, rule_source: string, limit: int) -> (body, err: string) {
+	state := cast(^Rule_Test_State)user_data
+	if state == nil do return "", "rule test context missing"
+	rule: store.Rule_Row
+	if existing, found, gerr := store.store_get_rule_by_id(state.st, rule_source); len(gerr) == 0 && found {
+		rule = existing
+	} else {
+		if len(gerr) > 0 do delete(gerr)
+		rule = store.Rule_Row{
+			id = "agent-preview", name = "Agent preview", engine = "program",
+			trigger = "ingest", authority = "floor", source = rule_source,
+			author = "agent", enabled = true,
+		}
+	}
+	report, rerr := rules.test_rule(state.st, state.account_id, rule, limit)
+	if len(rerr) > 0 do return "", rerr
+	defer rules.test_report_destroy(&report)
+	if len(rule.id) > 0 && rule.id != "agent-preview" do store.rule_row_destroy(&rule)
+	obj := make(json.Object)
+	obj_set(&obj, "summary", json.String(strings.clone(report.summary)))
+	obj_set(&obj, "tested", json.Integer(report.tested))
+	obj_set(&obj, "matched", json.Integer(report.matched))
+	obj_set(&obj, "errors", json.Integer(report.errors))
+	obj_set(&obj, "calls", json.Integer(report.calls))
+	obj_set(&obj, "mutations", json.Integer(report.mutations))
+	data, jerr := json.marshal(obj)
+	json.destroy_value(obj)
+	if jerr != nil do return "", "encoding rule test result failed"
+	defer delete(data)
+	return strings.clone(string(data)), ""
 }
 
 extract_program :: proc(text: string) -> (explanation, program, err: string) {
@@ -173,4 +225,39 @@ result_error :: proc(body: string) -> string {
 
 obj_set :: proc(o: ^json.Object, key: string, value: json.Value) {
 	o[strings.clone(key)] = value
+}
+
+export_session_markdown :: proc(st: ^store.Store, session_id: i64, title: string) -> (body, err: string) {
+	events, eerr := store.store_agent_events_for_session(st, session_id)
+	if len(eerr) > 0 do return "", eerr
+	defer store.agent_event_rows_destroy(&events)
+	b := strings.builder_make()
+	strings.write_string(&b, fmt.tprintf("# %s\n\n", len(title) > 0 ? title : "MiMail agent session"))
+	for event, i in events {
+		strings.write_string(&b, fmt.tprintf("## Run %d\n\n", i + 1))
+		prompt := event_prompt(event.args_json)
+		if len(prompt) > 0 {
+			strings.write_string(&b, fmt.tprintf("**You:** %s\n\n", prompt))
+			delete(prompt)
+		}
+		if len(event.source) > 0 {
+			strings.write_string(&b, "```js\n")
+			strings.write_string(&b, event.source)
+			strings.write_string(&b, "\n```\n\n")
+		}
+		if len(event.result_json) > 0 {
+			strings.write_string(&b, fmt.tprintf("**Result:** `%s`\n\n", event.result_json))
+		}
+	}
+	return strings.to_string(b), ""
+}
+
+event_prompt :: proc(args_json: string) -> string {
+	value, err := json.parse_string(args_json)
+	if err != nil do return ""
+	defer json.destroy_value(value)
+	root, ok := value.(json.Object)
+	if !ok do return ""
+	if prompt, pok := root["user_message"].(json.String); pok do return strings.clone(string(prompt))
+	return ""
 }

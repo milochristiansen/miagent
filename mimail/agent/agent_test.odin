@@ -97,3 +97,52 @@ test_agent_rejects_send_and_missing_fence :: proc(t: ^testing.T) {
 	testing.expect_value(t, err2, "")
 	testing.expect(t, strings.contains(turn2.error, "code fence"))
 }
+
+@(test)
+test_agent_meta_actions_save_test_and_enable_rule :: proc(t: ^testing.T) {
+	st, account, _, _, ok := fixture(t)
+	if !ok do return
+	defer store.store_close(&st)
+	ctx := "{}"
+	f := Fake{reply = "I'll save, test, and enable a rule.\n```js\nconst r = await mail.saveProgram(\"Agent rule\", \"const m = input; return null;\", \"ingest\");\nconst test = await mail.runRuleTests(r.id, 5);\nawait mail.enableRule(r.id);\nconst policy = await mail.saveModelPolicy(\"GitHub FYI\", \"Treat GitHub notifications as low priority.\");\nconst info = await mail.explainRule(r.id);\nreturn { ruleId: r.id, tested: test.tested, policyId: policy.id, enabled: info.enabled };\n```"}
+	turn, err := run_turn(&st, account, ".", "Save a no-op ingest rule and a model policy", ctx, fake_complete, &f)
+	defer turn_destroy(&turn)
+	if !testing.expectf(t, len(err) == 0, "run_turn: %s", err) do return
+	testing.expect_value(t, turn.error, "")
+	testing.expect_value(t, turn.host_calls, 5)
+
+	rule, found, _ := store.store_get_rule_by_id(&st, "agent-Agent-rule")
+	defer store.rule_row_destroy(&rule)
+	testing.expect(t, found)
+	testing.expect(t, rule.enabled)
+	testing.expect_value(t, rule.engine, "program")
+	testing.expect_value(t, rule.author, "agent")
+
+	policy, pfound, _ := store.store_get_rule_by_id(&st, "policy-GitHub-FYI")
+	defer store.rule_row_destroy(&policy)
+	testing.expect(t, pfound)
+	testing.expect_value(t, policy.engine, "model")
+	testing.expect(t, strings.contains(policy.definition, "GitHub"))
+}
+
+@(test)
+test_agent_session_export :: proc(t: ^testing.T) {
+	st, account, thread, message, ok := fixture(t)
+	if !ok do return
+	defer store.store_close(&st)
+	session_id, serr := store.store_create_agent_session(&st, "Test session", "fake")
+	testing.expect_value(t, serr, "")
+	ctx := strings.concatenate({`{"message_id":"`, fmt.tprintf("%d", message), `","thread_id":"`, fmt.tprintf("%d", thread), `"}`})
+	defer delete(ctx)
+	f := Fake{reply = "Doing it.\n```js\nconst m = await mail.getMessage(input.context.message_id);\nawait mail.label(m.id, [\"session\"]);\nreturn { ok: true };\n```"}
+	turn, err := run_turn_in_session(&st, account, session_id, ".", "label this", ctx, fake_complete, &f)
+	defer turn_destroy(&turn)
+	testing.expect_value(t, err, "")
+	body, eerr := export_session_markdown(&st, session_id, "Test session")
+	defer delete(body)
+	testing.expect_value(t, eerr, "")
+	testing.expect(t, strings.contains(body, "Test session"))
+	testing.expect(t, strings.contains(body, "label this"))
+	testing.expect(t, strings.contains(body, "mail.label"))
+	testing.expect(t, strings.contains(body, "Result"))
+}

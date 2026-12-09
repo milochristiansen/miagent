@@ -1136,6 +1136,7 @@ Agent_Event_Row :: struct {
 	undo_token:   string,
 	source:       string,
 	host_calls_json: string,
+	args_json:    string,
 }
 
 agent_event_row_destroy :: proc(row: ^Agent_Event_Row) {
@@ -1148,12 +1149,13 @@ agent_event_row_destroy :: proc(row: ^Agent_Event_Row) {
 	delete(row.undo_token)
 	delete(row.source)
 	delete(row.host_calls_json)
+	delete(row.args_json)
 	row^ = {}
 }
 
 store_get_agent_event :: proc(store: ^Store, id: i64) -> (row: Agent_Event_Row, found: bool, err: string) {
 	stmt, prep_err := stmt_prepare(store.db, `
-		SELECT id, at, kind, trigger, rule_id, run_id, tool, result_json, undo_token, source, host_calls_json
+		SELECT id, at, kind, trigger, rule_id, run_id, tool, result_json, undo_token, source, host_calls_json, args_json
 		FROM agent_events WHERE id = ?`)
 	if len(prep_err) > 0 do return {}, false, prep_err
 	defer stmt_finalize(&stmt)
@@ -1173,12 +1175,13 @@ store_get_agent_event :: proc(store: ^Store, id: i64) -> (row: Agent_Event_Row, 
 		undo_token = stmt_column_text(stmt, 8),
 		source = stmt_column_text(stmt, 9),
 		host_calls_json = stmt_column_text(stmt, 10),
+		args_json = stmt_column_text(stmt, 11),
 	}, true, ""
 }
 
 store_list_recent_agent_events :: proc(store: ^Store, limit: int = 100) -> (rows: []Agent_Event_Row, err: string) {
 	stmt, prep_err := stmt_prepare(store.db, `
-		SELECT id, at, kind, trigger, rule_id, run_id, tool, result_json, undo_token, source, host_calls_json
+		SELECT id, at, kind, trigger, rule_id, run_id, tool, result_json, undo_token, source, host_calls_json, args_json
 		FROM agent_events ORDER BY id DESC LIMIT ?`)
 	if len(prep_err) > 0 do return nil, prep_err
 	defer stmt_finalize(&stmt)
@@ -1200,6 +1203,7 @@ store_list_recent_agent_events :: proc(store: ^Store, limit: int = 100) -> (rows
 			undo_token = stmt_column_text(stmt, 8),
 			source = stmt_column_text(stmt, 9),
 			host_calls_json = stmt_column_text(stmt, 10),
+			args_json = stmt_column_text(stmt, 11),
 		})
 	}
 	return out[:], ""
@@ -1811,4 +1815,154 @@ store_model_tokens_since :: proc(store: ^Store, since: i64) -> (tokens: i64, err
 	stmt_bind_i64(stmt, 1, since)
 	if rc := stmt_step(stmt); rc != SQLITE_ROW do return 0, db_errmsg(store.db)
 	return stmt_column_i64(stmt, 0), ""
+}
+
+Agent_Session_Row :: struct {
+	id:         i64,
+	title:      string,
+	model:      string,
+	created_at: i64,
+	updated_at: i64,
+}
+
+agent_session_row_destroy :: proc(r: ^Agent_Session_Row) {
+	delete(r.title)
+	delete(r.model)
+	r^ = {}
+}
+
+agent_session_rows_destroy :: proc(rows: ^[]Agent_Session_Row) {
+	for &r in rows^ do agent_session_row_destroy(&r)
+	delete(rows^)
+	rows^ = nil
+}
+
+store_create_agent_session :: proc(store: ^Store, title, model: string) -> (id: i64, err: string) {
+	stmt, prep_err := stmt_prepare(store.db, `INSERT INTO agent_sessions(title, model, created_at, updated_at) VALUES (?, ?, ?, ?)`)
+	if len(prep_err) > 0 do return 0, prep_err
+	defer stmt_finalize(&stmt)
+	now := time_to_now()
+	stmt_bind_text(stmt, 1, title)
+	stmt_bind_text(stmt, 2, model)
+	stmt_bind_i64(stmt, 3, now)
+	stmt_bind_i64(stmt, 4, now)
+	if rc := stmt_step(stmt); rc != SQLITE_DONE do return 0, db_errmsg(store.db)
+	return db_last_insert_rowid(store.db), ""
+}
+
+store_list_agent_sessions :: proc(store: ^Store, limit := 50) -> (rows: []Agent_Session_Row, err: string) {
+	stmt, prep_err := stmt_prepare(store.db, `
+		SELECT id, COALESCE(title, ''), COALESCE(model, ''), created_at, updated_at
+		FROM agent_sessions ORDER BY updated_at DESC, id DESC LIMIT ?`)
+	if len(prep_err) > 0 do return nil, prep_err
+	defer stmt_finalize(&stmt)
+	stmt_bind_i64(stmt, 1, i64(limit))
+	out := make([dynamic]Agent_Session_Row, 0, 8)
+	for {
+		rc := stmt_step(stmt)
+		if rc == SQLITE_DONE do break
+		if rc != SQLITE_ROW do return nil, db_errmsg(store.db)
+		append(&out, Agent_Session_Row{
+			id = stmt_column_i64(stmt, 0),
+			title = stmt_column_text(stmt, 1),
+			model = stmt_column_text(stmt, 2),
+			created_at = stmt_column_i64(stmt, 3),
+			updated_at = stmt_column_i64(stmt, 4),
+		})
+	}
+	return out[:], ""
+}
+
+store_rename_agent_session :: proc(store: ^Store, id: i64, title: string) -> string {
+	stmt, err := stmt_prepare(store.db, `UPDATE agent_sessions SET title = ?, updated_at = ? WHERE id = ?`)
+	if len(err) > 0 do return err
+	defer stmt_finalize(&stmt)
+	stmt_bind_text(stmt, 1, title)
+	stmt_bind_i64(stmt, 2, time_to_now())
+	stmt_bind_i64(stmt, 3, id)
+	if rc := stmt_step(stmt); rc != SQLITE_DONE do return db_errmsg(store.db)
+	return ""
+}
+
+store_agent_events_for_session :: proc(store: ^Store, session_id: i64) -> (rows: []Agent_Event_Row, err: string) {
+	stmt, prep_err := stmt_prepare(store.db, `
+		SELECT id, at, kind, trigger, rule_id, run_id, tool, result_json, undo_token, source, host_calls_json, args_json
+		FROM agent_events WHERE session_id = ? ORDER BY id`)
+	if len(prep_err) > 0 do return nil, prep_err
+	defer stmt_finalize(&stmt)
+	stmt_bind_i64(stmt, 1, session_id)
+	out := make([dynamic]Agent_Event_Row, 0, 16)
+	for {
+		rc := stmt_step(stmt)
+		if rc == SQLITE_DONE do break
+		if rc != SQLITE_ROW do return nil, db_errmsg(store.db)
+		append(&out, Agent_Event_Row{
+			id = stmt_column_i64(stmt, 0),
+			at = stmt_column_i64(stmt, 1),
+			kind = stmt_column_text(stmt, 2),
+			trigger = stmt_column_text(stmt, 3),
+			rule_id = stmt_column_text(stmt, 4),
+			run_id = stmt_column_text(stmt, 5),
+			tool = stmt_column_text(stmt, 6),
+			result_json = stmt_column_text(stmt, 7),
+			undo_token = stmt_column_text(stmt, 8),
+			source = stmt_column_text(stmt, 9),
+			host_calls_json = stmt_column_text(stmt, 10),
+			args_json = stmt_column_text(stmt, 11),
+		})
+	}
+	return out[:], ""
+}
+
+Draft_Row :: struct {
+	id:          i64,
+	account_id:  i64,
+	thread_id:   i64,
+	subject:     string,
+	body_text:   string,
+	status:      string,
+	created_by:  string,
+	updated_at:  i64,
+}
+
+draft_row_destroy :: proc(d: ^Draft_Row) {
+	delete(d.subject)
+	delete(d.body_text)
+	delete(d.status)
+	delete(d.created_by)
+	d^ = {}
+}
+
+store_get_draft :: proc(store: ^Store, id: i64) -> (row: Draft_Row, found: bool, err: string) {
+	stmt, prep_err := stmt_prepare(store.db, `
+		SELECT id, account_id, COALESCE(thread_id, 0), COALESCE(subject, ''),
+		       body_text, status, created_by, updated_at
+		FROM drafts WHERE id = ?`)
+	if len(prep_err) > 0 do return {}, false, prep_err
+	defer stmt_finalize(&stmt)
+	stmt_bind_i64(stmt, 1, id)
+	rc := stmt_step(stmt)
+	if rc == SQLITE_DONE do return {}, false, ""
+	if rc != SQLITE_ROW do return {}, false, db_errmsg(store.db)
+	return Draft_Row{
+		id = stmt_column_i64(stmt, 0),
+		account_id = stmt_column_i64(stmt, 1),
+		thread_id = stmt_column_i64(stmt, 2),
+		subject = stmt_column_text(stmt, 3),
+		body_text = stmt_column_text(stmt, 4),
+		status = stmt_column_text(stmt, 5),
+		created_by = stmt_column_text(stmt, 6),
+		updated_at = stmt_column_i64(stmt, 7),
+	}, true, ""
+}
+
+store_update_draft :: proc(store: ^Store, id: i64, body_text: string) -> string {
+	stmt, err := stmt_prepare(store.db, `UPDATE drafts SET body_text = ?, updated_at = ? WHERE id = ?`)
+	if len(err) > 0 do return err
+	defer stmt_finalize(&stmt)
+	stmt_bind_text(stmt, 1, body_text)
+	stmt_bind_i64(stmt, 2, time_to_now())
+	stmt_bind_i64(stmt, 3, id)
+	if rc := stmt_step(stmt); rc != SQLITE_DONE do return db_errmsg(store.db)
+	return ""
 }

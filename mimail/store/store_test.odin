@@ -198,3 +198,34 @@ test_rule_version_history_and_restore :: proc(t: ^testing.T) {
 	defer rule_version_rows_destroy(&versions2)
 	testing.expect_value(t, len(versions2), 2)
 }
+
+@(test)
+test_agent_sessions_and_drafts :: proc(t: ^testing.T) {
+	s, err := store_open(":memory:")
+	if !testing.expectf(t, len(err) == 0, "store: %s", err) do return
+	defer store_close(&s)
+	account, _ := store_insert_account(&s, Account_Input{
+		address = "milo@northstar.dev", display_name = "Milo", domain = "northstar.dev",
+		color = "#81a2be", inbox_path = "/tmp/Inbox", archive_path = "/tmp/archive",
+	})
+	session, serr := store_create_agent_session(&s, "First", "fake")
+	testing.expect_value(t, serr, "")
+	testing.expect(t, session > 0)
+	testing.expect_value(t, store_rename_agent_session(&s, session, "Renamed"), "")
+	sessions, lerr := store_list_agent_sessions(&s, 5)
+	defer agent_session_rows_destroy(&sessions)
+	testing.expect_value(t, lerr, "")
+	if testing.expect_value(t, len(sessions), 1) do testing.expect_value(t, sessions[0].title, "Renamed")
+
+	draft_id, derr := store_create_draft(&s, account, 0, "Subject", "Body", "agent")
+	testing.expect_value(t, derr, "")
+	row, found, gerr := store_get_draft(&s, draft_id)
+	defer draft_row_destroy(&row)
+	testing.expect_value(t, gerr, "")
+	testing.expect(t, found)
+	testing.expect_value(t, row.body_text, "Body")
+	testing.expect_value(t, store_update_draft(&s, draft_id, "Updated"), "")
+	row2, _, _ := store_get_draft(&s, draft_id)
+	defer draft_row_destroy(&row2)
+	testing.expect_value(t, row2.body_text, "Updated")
+}
