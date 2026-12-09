@@ -151,57 +151,18 @@ project_session_names_save :: proc(p: ^Project) -> string {
 
 // --- session file discovery ------------------------------------------------
 
-is_digit :: proc(b: u8) -> bool {
-	return b >= '0' && b <= '9'
-}
-
-session_path_less :: proc(a, b: string) -> bool {
-	an := os.base(a)
-	bn := os.base(b)
-	i, j := 0, 0
-	for i < len(an) && j < len(bn) {
-		ca, cb := an[i], bn[j]
-		if is_digit(ca) && is_digit(cb) {
-			ai, bj := i, j
-			for ai < len(an) && is_digit(an[ai]) do ai += 1
-			for bj < len(bn) && is_digit(bn[bj]) do bj += 1
-			as, bs := i, j
-			for as < ai && an[as] == '0' do as += 1
-			for bs < bj && bn[bs] == '0' do bs += 1
-			al, bl := ai - as, bj - bs
-			if al != bl do return al < bl
-			for k in 0 ..< al {
-				if an[as + k] != bn[bs + k] do return an[as + k] < bn[bs + k]
-			}
-			i, j = ai, bj
-			continue
-		}
-		if ca != cb do return ca < cb
-		i += 1
-		j += 1
-	}
-	return len(an) < len(bn)
-}
-
 project_scan_session_files :: proc(p: ^Project) -> []string {
 	state := project_state_dir(p)
 	defer delete(state)
-	entries, err := os.read_all_directory_by_path(state, context.temp_allocator)
-	if err != nil do return nil
-	out := make([dynamic]string, 0, len(entries))
-	for entry in entries {
-		if entry.type == .Directory do continue
-		if !strings.has_suffix(entry.name, ".jsonl") do continue
-		append(&out, strings.clone(entry.fullpath))
+	files, err := shared_sessions.scan_jsonl(state, .Path_Numeric)
+	if len(err) > 0 {
+		delete(err)
+		return nil
 	}
-	for i in 1 ..< len(out) {
-		j := i
-		for j > 0 && session_path_less(out[j], out[j - 1]) {
-			out[j], out[j - 1] = out[j - 1], out[j]
-			j -= 1
-		}
-	}
-	return out[:]
+	defer shared_sessions.files_destroy(&files)
+	out := make([]string, len(files))
+	for f, i in files do out[i] = strings.clone(f.path)
+	return out
 }
 
 session_name_from_path :: proc(path: string, is_default: bool) -> string {

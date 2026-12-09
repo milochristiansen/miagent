@@ -11,22 +11,10 @@ import harness "../../src/harness"
 import shared_config "../../shared/config"
 import shared_sessions "../../shared/sessions"
 
-SESSION_EXT :: ".jsonl"
+SESSION_EXT :: shared_sessions.SESSION_EXT
 
-Session_Info :: struct {
-	path:  string,
-	name:  string,
-	mtime: i64,
-}
-
-session_rows_destroy :: proc(rows: ^[]Session_Info) {
-	for &row in rows^ {
-		delete(row.path)
-		delete(row.name)
-	}
-	delete(rows^)
-	rows^ = nil
-}
+Session_Info :: shared_sessions.Session_File
+session_rows_destroy :: shared_sessions.files_destroy
 
 session_root :: proc() -> string {
 	base := shared_config.config_dir_path()
@@ -51,29 +39,7 @@ session_latest :: proc() -> (info: Session_Info, found: bool, err: string) {
 session_list :: proc() -> (rows: []Session_Info, err: string) {
 	root := session_root()
 	defer delete(root)
-	infos, derr := os.read_all_directory_by_path(root, context.allocator)
-	if derr != nil {
-		if !os.exists(root) do return nil, ""
-		return nil, fmt.aprintf("reading %s: %v", root, derr)
-	}
-	defer os.file_info_slice_delete(infos, context.allocator)
-	out := make([dynamic]Session_Info, 0, 8)
-	for info in infos {
-		if info.type != .Regular || !strings.has_suffix(info.name, SESSION_EXT) do continue
-		append(&out, Session_Info{
-			path = strings.clone(info.fullpath),
-			name = strings.clone(info.name[:len(info.name) - len(SESSION_EXT)]),
-			mtime = time.to_unix_nanoseconds(info.modification_time),
-		})
-	}
-	for i in 1 ..< len(out) {
-		j := i
-		for j > 0 && out[j].mtime > out[j - 1].mtime {
-			out[j], out[j - 1] = out[j - 1], out[j]
-			j -= 1
-		}
-	}
-	return out[:], ""
+	return shared_sessions.scan_jsonl(root, .Mtime_Newest)
 }
 
 session_new :: proc() -> (info: Session_Info, err: string) {

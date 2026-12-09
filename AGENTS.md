@@ -168,6 +168,7 @@ src/
 shared/
   config/config.odin  shared MIAGENT_CONFIG_DIR resolution used by harness + theme
   sessions/names.odin shared gui-sessions.json schema/load/save for both apps
+  sessions/scan.odin  shared JSONL session discovery and ordering
   ui/             package `ui`: theme, terminal palette, draw helpers, ImGui bindings, fonts
     theme_config.odin  built-in palette/font + theme.json overrides
     theme.odin      derived UI palette + ImGui style
