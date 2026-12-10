@@ -300,3 +300,32 @@ test_label_filter_returns_inbox_messages :: proc(t: ^testing.T) {
 	defer message_rows_destroy(&rows2)
 	testing.expect_value(t, len(rows2), 0)
 }
+
+@(test)
+test_search_quotes_fts_syntax :: proc(t: ^testing.T) {
+	s, err := store_open(":memory:")
+	if !testing.expectf(t, len(err) == 0, "store_open: %s", err) do return
+	defer store_close(&s)
+	account, _ := store_insert_account(&s, Account_Input{
+		address = "search@example.test", display_name = "Search", domain = "example.test",
+		color = "#fff", inbox_path = "/tmp/in", archive_path = "/tmp/arc",
+	})
+	thread, _ := store_insert_thread(&s, Thread_Input{
+		account_id = account, subject_norm = "hyphen", last_message_at = 10,
+		message_count = 1, unread_count = 0,
+	})
+	_, _, _ = store_insert_message(&s, Message_Input{
+		account_id = account, thread_id = thread, raw_sha256 = "search-sha", raw_path = "/tmp/raw",
+		subject = "Purple-mailbox test", from_json = `[{"name":"A","address":"a@example.test"}]`,
+		to_json = `[]`, received_at = 10, snippet = "purple-mailbox", body_text = "magic purple-mailbox",
+		from_text = "A", to_text_ = "B",
+	})
+	rows, serr := store_search(&s, "purple-mailbox", 10)
+	defer message_rows_destroy(&rows)
+	testing.expect_value(t, serr, "")
+	testing.expect_value(t, len(rows), 1)
+	quoted, qerr := store_search(&s, `"purple-mailbox"`, 10)
+	defer message_rows_destroy(&quoted)
+	testing.expect_value(t, qerr, "")
+	testing.expect_value(t, len(quoted), 1)
+}

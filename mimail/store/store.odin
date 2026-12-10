@@ -346,7 +346,28 @@ store_inbox :: proc(store: ^Store, account_id: i64, limit: int = 100) -> (rows: 
 	return out[:], ""
 }
 
+fts_query :: proc(query: string) -> string {
+	parts := strings.split(query, " ")
+	defer delete(parts)
+	b := strings.builder_make()
+	for part in parts {
+		token := strings.trim_space(part)
+		if len(token) == 0 do continue
+		if strings.builder_len(b) > 0 do strings.write_byte(&b, ' ')
+		strings.write_byte(&b, '"')
+		for c in token {
+			if c == '"' do strings.write_byte(&b, '"')
+			strings.write_rune(&b, c)
+		}
+		strings.write_byte(&b, '"')
+	}
+	return strings.to_string(b)
+}
+
 store_search :: proc(store: ^Store, query: string, limit: int = 100) -> (rows: []Message_Row, err: string) {
+	safe := fts_query(query)
+	defer delete(safe)
+	if len(safe) == 0 do return nil, ""
 	stmt, prep_err := stmt_prepare(store.db, `
 		SELECT m.id, m.thread_id, m.subject, m.from_json, m.received_at, m.snippet,
 		       m.body_text, m.is_read, d.priority, d.source, d.reason
@@ -358,7 +379,7 @@ store_search :: proc(store: ^Store, query: string, limit: int = 100) -> (rows: [
 		LIMIT ?`)
 	if len(prep_err) > 0 do return nil, prep_err
 	defer stmt_finalize(&stmt)
-	stmt_bind_text(stmt, 1, query)
+	stmt_bind_text(stmt, 1, safe)
 	stmt_bind_i64(stmt, 2, i64(limit))
 
 	out := make([dynamic]Message_Row, 0, 32)
