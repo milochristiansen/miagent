@@ -1,4 +1,4 @@
-# MiMail — planning artifacts (v1.0, planning complete)
+# MiMail — local-first agent mail
 
 A native email client for the MiAgent software family. It does **not** speak
 IMAP/POP/JMAP: it ingests raw mail from a **Maildir** into its own database,
@@ -6,7 +6,40 @@ triages it with stored programs plus a decision model, and makes a
 model-written daily brief and an in-app **code-mode agent** the primary ways to
 deal with mail.
 
-Planning is complete. This folder is ready to move into the **MiAgent repository**; no production app yet.
+The app now builds as `build/mimail`. M1–M5 are implemented, M6 is usable,
+and the SSH Maildir source is wired for the VPS. Sending (M7) remains user-only
+and not yet implemented.
+
+## Current MiMail build
+
+```sh
+make mimail
+./build/mimail
+```
+
+Local fixture mode still uses `MIMAIL_MAILDIR`. Real accounts come from
+`$MIAGENT_CONFIG_DIR/mimail/accounts.json` (see `accounts.example.json`; `accounts.test.example.json` points at the VPS test mailbox).
+
+### VPS Maildir over SSH
+
+The MiMail SSH key lives under the miagent config, not `~/.ssh`:
+
+```sh
+scripts/mimail-ssh-setup.sh
+cp mimail/accounts.example.json ~/.config/miagent/mimail/accounts.json
+# edit accounts.json, then:
+make mimail && ./build/mimail
+```
+
+`accounts.json` supports `source: "ssh"` with `ssh_host`, `ssh_user`,
+`inbox_path`, `archive_path`, scan folders, and archive caps. The key defaults
+to `$MIAGENT_CONFIG_DIR/mimail/ssh/mimail_ed25519`; set `ssh_key` only to
+override it. `ssh_config` is optional and defaults to an empty config, so the
+dedicated key is used regardless of system SSH config. SSH is
+non-interactive, uses `BatchMode`, strict host-key checking, and the dedicated
+private key. Ingest commits to SQLite first, then archives the original on the
+server and removes it from the Maildir. No local archive copy is kept for SSH
+accounts.
 
 ## Read this first
 

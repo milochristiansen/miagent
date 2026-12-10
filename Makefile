@@ -168,7 +168,8 @@ test: all test-install $(CODE_RUNTIME_LIB) $(MIMAIL_LIB)
 	$(ODIN) test mimail/rules -extra-linker-flags:"-lsqlite3 -lpthread -ldl -lm"
 	$(ODIN) test mimail/quickrule -extra-linker-flags:"-lsqlite3 -lpthread -ldl -lm"
 	$(ODIN) test mimail/notify
-	$(ODIN) test mimail/config
+	$(ODIN) test mimail/config -define:ODIN_TEST_THREADS=1
+	$(ODIN) test mimail/ssh
 	$(ODIN) test mimail/clef -extra-linker-flags:"-lcurl -lz"
 	$(ODIN) test mimail/triage -extra-linker-flags:"-lsqlite3 -lcurl -lz"
 	$(ODIN) test mimail/brief -extra-linker-flags:"-lsqlite3 -lcurl -lz"

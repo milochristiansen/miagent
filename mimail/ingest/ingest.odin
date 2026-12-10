@@ -1,7 +1,8 @@
-// Local Maildir ingest: list, hash, parse, commit raw, record the sync ledger,
-// then archive the original and remove it from the inbox. The ordering is the
+// Maildir ingest: list, parse, commit raw, record the sync ledger, then
+// archive the original and remove it from the inbox. The ordering is the
 // crash-safety invariant: an inbox file is unacknowledged until the DB commit
-// succeeds; archive failure leaves it in place for the next pass.
+// succeeds; archive failure leaves it in place for the next pass. Both local
+// and SSH sources share this loop.
 package ingest
 
 import "core:encoding/json"
@@ -9,30 +10,38 @@ import "core:fmt"
 import "core:os"
 import "core:strings"
 import "core:time"
-import archive "../archive"
-import maildir "../maildir"
 import mime "../mime"
 import rules "../rules"
+import source "../source"
+import ssh "../ssh"
 import store "../store"
 
 Stats :: struct {
-	listed:     int,
-	inserted:   int,
-	duplicates: int,
-	archived:   int,
-	pruned:     int,
-	rules_run:  int,
+	listed:        int,
+	inserted:      int,
+	duplicates:    int,
+	archived:      int,
+	pruned:        int,
+	rules_run:     int,
 	rules_matched: int,
 	notifications: int,
-	failed:     int,
+	failed:        int,
 }
 
 Ingest_Options :: struct {
-	maildir_root:           string,
-	raw_dir:                string,
-	archive_root:           string,
-	archive_max_bytes:      i64,
-	archive_min_free_bytes: i64,
+	source_kind:             source.Kind,
+	maildir_root:            string,
+	raw_dir:                 string,
+	archive_root:            string,
+	archive_max_bytes:       i64,
+	archive_min_free_bytes:  i64,
+	scan_new:                bool,
+	scan_cur:                bool,
+	ssh_host:                string,
+	ssh_user:                string,
+	ssh_key:                 string,
+	ssh_config:              string,
+	ssh_port:                int,
 }
 
 Address_Json :: struct {
@@ -46,45 +55,49 @@ Ingest_Outcome :: enum {
 	Failed,
 }
 
+ingest_account :: proc(st: ^store.Store, account_id: i64, opts: Ingest_Options) -> (Stats, string) {
+	if opts.source_kind == .SSH do return ingest_ssh_maildir(st, account_id, opts)
+	return ingest_maildir(st, account_id, opts)
+}
+
 ingest_maildir :: proc(st: ^store.Store, account_id: i64, opts: Ingest_Options) -> (Stats, string) {
+	local := opts
+	local.scan_new = true
+	local.scan_cur = true
+	src, open_err := source.open_local(local.maildir_root, local.archive_root,
+		local.archive_max_bytes, local.archive_min_free_bytes)
+	if len(open_err) > 0 do return {}, open_err
+	defer source.close(&src)
+	return ingest_source(st, account_id, local, &src)
+}
+
+ingest_ssh_maildir :: proc(st: ^store.Store, account_id: i64, opts: Ingest_Options) -> (Stats, string) {
+	client, client_err := ssh.open(opts.ssh_host, opts.ssh_user, opts.ssh_key, opts.ssh_config, opts.ssh_port)
+	if len(client_err) > 0 do return {}, client_err
+	src, open_err := source.open_ssh(client, opts.maildir_root, opts.archive_root,
+		opts.archive_max_bytes, opts.archive_min_free_bytes)
+	if len(open_err) > 0 {
+		ssh.destroy(&client)
+		return {}, open_err
+	}
+	defer source.close(&src)
+	return ingest_source(st, account_id, opts, &src)
+}
+
+ingest_source :: proc(st: ^store.Store, account_id: i64, opts: Ingest_Options, src: ^source.Source) -> (Stats, string) {
 	warnings := ""
-	messages, scan_warnings := maildir.scan(opts.maildir_root)
-	defer maildir.maildir_messages_destroy(&messages)
+	messages, scan_warnings := source.list(src, opts.scan_new, opts.scan_cur)
+	defer source.messages_destroy(&messages)
 	if len(scan_warnings) > 0 {
 		warnings = append_warning(warnings, scan_warnings)
-		delete(scan_warnings)
 	}
-	if !os.exists(opts.raw_dir) {
+	if src.kind == .Local && !os.exists(opts.raw_dir) {
 		if err := os.make_directory_all(opts.raw_dir); err != nil {
 			return {}, append_warning(warnings, fmt.aprintf("creating raw dir %s: %v", opts.raw_dir, err))
 		}
 	}
 
-	archive_enabled := len(opts.archive_root) > 0
-	arc: archive.Archive
-	lock: archive.Archive_Lock
-	if archive_enabled {
-		init_err: string
-		arc, init_err = archive.archive_init(opts.archive_root, opts.archive_max_bytes, opts.archive_min_free_bytes)
-		if len(init_err) > 0 {
-			return {}, append_warning(warnings, init_err)
-		}
-		lock_err: string
-		lock, lock_err = archive.archive_lock(arc)
-		if len(lock_err) > 0 {
-			archive.archive_destroy(&arc)
-			return {}, append_warning(warnings, lock_err)
-		}
-	}
-	// These must be function-scope defers: registering them inside the if
-	// block would run them before the ingest loop.
-	defer {
-		if archive_enabled {
-			archive.archive_unlock(&lock)
-			archive.archive_destroy(&arc)
-		}
-	}
-
+	archive_enabled := src.kind == .SSH || len(opts.archive_root) > 0
 	stats := Stats{listed = len(messages)}
 	log_id, log_err := store.store_sync_log_start(st, account_id, time.to_unix_seconds(time.now()))
 	if len(log_err) > 0 {
@@ -99,7 +112,7 @@ ingest_maildir :: proc(st: ^store.Store, account_id: i64, opts: Ingest_Options) 
 	}
 
 	for m in messages {
-		outcome, archived, warning, rules_run, rules_matched, notifications := ingest_one(st, account_id, opts, arc, archive_enabled, m)
+		outcome, archived, warning, rules_run, rules_matched, notifications := ingest_one(st, account_id, opts, src, archive_enabled, m)
 		if len(warning) > 0 {
 			warnings = append_warning(warnings, warning)
 		}
@@ -115,8 +128,8 @@ ingest_maildir :: proc(st: ^store.Store, account_id: i64, opts: Ingest_Options) 
 	}
 
 	if archive_enabled {
-		prune_stats, prune_err := archive.archive_prune(arc)
-		stats.pruned = prune_stats.pruned
+		prune_count, prune_err := source.prune(src)
+		stats.pruned = prune_count
 		if len(prune_err) > 0 {
 			warnings = append_warning(warnings, prune_err)
 		}
@@ -124,15 +137,13 @@ ingest_maildir :: proc(st: ^store.Store, account_id: i64, opts: Ingest_Options) 
 	return stats, warnings
 }
 
-// ingest_one owns all per-message allocations, so a large scan never defers
-// hundreds of raw buffers until the end of the loop.
 ingest_one :: proc(
 	st: ^store.Store,
 	account_id: i64,
 	opts: Ingest_Options,
-	arc: archive.Archive,
+	src: ^source.Source,
 	archive_enabled: bool,
-	m: maildir.Maildir_Message,
+	m: source.Message,
 ) -> (outcome: Ingest_Outcome, archived: bool, warning: string, rules_run: int, rules_matched: int, notifications: int) {
 	sync_row, known, serr := store.store_sync_file_get(st, account_id, m.path)
 	if len(serr) > 0 do return .Failed, false, serr, 0, 0, 0
@@ -141,32 +152,55 @@ ingest_one :: proc(
 		if len(sync_row.state) > 0 && sync_row.state == "archived" {
 			// Duplicate delivery after acknowledgement. The archive already has
 			// the bytes; clear the duplicate from the inbox.
-			if remove_err := os.remove(m.path); remove_err != nil {
-				return .Failed, false, fmt.aprintf("removing duplicate %s: %v", m.path, remove_err), 0, 0, 0
+			if remove_err := source.remove(src, m); len(remove_err) > 0 {
+				return .Failed, false, remove_err, 0, 0, 0
 			}
 			return .Duplicate, false, "", 0, 0, 0
 		}
-		// Commit succeeded but the archive move did not. Retry it now.
+		// Commit succeeded but the archive move did not. Retry it now. Remote
+		// listings do not carry a SHA, so recover it from the raw message once.
 		if archive_enabled {
-			ok, warning := archive_and_remove(st, account_id, arc, m.path, m.sha256)
-			return .Duplicate, ok, warning, 0, 0, 0
+			retry_sha := m.sha256
+			owned_sha := false
+			if len(retry_sha) == 0 {
+				raw, ferr := source.fetch(src, m)
+				if len(ferr) > 0 do return .Failed, false, ferr, 0, 0, 0
+				retry_sha = source.sha256_hex(raw)
+				owned_sha = true
+				delete(raw)
+			}
+			defer if owned_sha do delete(retry_sha)
+			ok, warn := archive_and_remove(st, account_id, src, m, retry_sha)
+			return .Duplicate, ok, warn, 0, 0, 0
 		}
 		return .Duplicate, false, "", 0, 0, 0
 	}
 
-	raw, read_err := os.read_entire_file(m.path, context.allocator)
-	if read_err != nil {
-		return .Failed, false, fmt.aprintf("reading %s: %v", m.path, read_err), 0, 0, 0
-	}
+	raw, read_err := source.fetch(src, m)
+	if len(read_err) > 0 do return .Failed, false, read_err, 0, 0, 0
 	defer delete(raw)
+
+	sha := m.sha256
+	owned_sha := false
+	if len(sha) == 0 {
+		sha = source.sha256_hex(raw)
+		owned_sha = true
+	}
+	defer if owned_sha do delete(sha)
 
 	parsed := mime.parse(string(raw))
 	defer mime.mime_message_destroy(&parsed)
 
-	raw_path := fmt.tprintf("%s/%s.eml", opts.raw_dir, m.sha256)
-	if !os.exists(raw_path) {
-		if err := os.write_entire_file(raw_path, raw); err != nil {
-			return .Failed, false, fmt.aprintf("writing %s: %v", raw_path, err), 0, 0, 0
+	// Local Maildir keeps a raw copy for offline rebuilds. SSH accounts rely on
+	// the server archive plus the parsed DB row; the user explicitly does not
+	// want a second local archive tree.
+	raw_path := ""
+	if src.kind == .Local {
+		raw_path = fmt.tprintf("%s/%s.eml", opts.raw_dir, sha)
+		if !os.exists(raw_path) {
+			if err := os.write_entire_file(raw_path, raw); err != nil {
+				return .Failed, false, fmt.aprintf("writing %s: %v", raw_path, err), 0, 0, 0
+			}
 		}
 	}
 
@@ -181,7 +215,7 @@ ingest_one :: proc(
 	msg_id, inserted, ierr := store.store_insert_message(st, store.Message_Input{
 		account_id = account_id,
 		thread_id = thread_id,
-		raw_sha256 = m.sha256,
+		raw_sha256 = sha,
 		raw_path = raw_path,
 		subject = parsed.subject,
 		from_json = from_json,
@@ -203,7 +237,7 @@ ingest_one :: proc(
 	delete(snippet)
 	if len(ierr) > 0 do return .Failed, false, ierr, 0, 0, 0
 	if !inserted do return .Duplicate, false, "", 0, 0, 0
-	if lerr := store.store_record_sync_file(st, account_id, msg_id, m.path, m.filename, m.size, m.mtime, m.sha256); len(lerr) > 0 {
+	if lerr := store.store_record_sync_file(st, account_id, msg_id, m.path, m.filename, m.size, m.mtime, sha); len(lerr) > 0 {
 		return .Failed, false, lerr, 0, 0, 0
 	}
 
@@ -227,8 +261,8 @@ ingest_one :: proc(
 	}
 
 	if archive_enabled {
-		ok, warning := archive_and_remove(st, account_id, arc, m.path, m.sha256)
-		return .Inserted, ok, warning, rules_run, rules_matched, notifications
+		ok, warn := archive_and_remove(st, account_id, src, m, sha)
+		return .Inserted, ok, warn, rules_run, rules_matched, notifications
 	}
 	return .Inserted, false, "", rules_run, rules_matched, notifications
 }
@@ -236,21 +270,22 @@ ingest_one :: proc(
 archive_and_remove :: proc(
 	st: ^store.Store,
 	account_id: i64,
-	arc: archive.Archive,
-	source_path, sha256: string,
+	src: ^source.Source,
+	m: source.Message,
+	sha256: string,
 ) -> (archived: bool, warning: string) {
-	file, put_err := archive.archive_put(arc, source_path, sha256)
-	defer archive.archive_file_destroy(&file)
-	if len(put_err) > 0 do return false, put_err
+	archived_path, archive_err := source.archive(src, m, sha256)
+	if len(archive_err) > 0 do return false, archive_err
+	defer delete(archived_path)
 
 	archived_at := time.to_unix_seconds(time.now())
-	if merr := store.store_mark_sync_archived(st, account_id, source_path, file.path, archived_at); len(merr) > 0 {
+	if merr := store.store_mark_sync_archived(st, account_id, m.path, archived_path, archived_at); len(merr) > 0 {
 		return false, merr
 	}
-	if rm_err := os.remove(source_path); rm_err != nil {
+	if rm_err := source.remove(src, m); len(rm_err) > 0 {
 		// The archive is durable; leave state archived so the next pass can
 		// retry the inbox cleanup without re-inserting or re-archiving.
-		return true, fmt.aprintf("archived %s but could not remove inbox copy: %v", source_path, rm_err)
+		return true, rm_err
 	}
 	return true, ""
 }

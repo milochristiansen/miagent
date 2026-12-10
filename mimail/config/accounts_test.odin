@@ -1,0 +1,45 @@
+package mailconfig
+
+import "core:fmt"
+import "core:os"
+import "core:testing"
+
+@(test)
+test_accounts_load_ssh_and_scan :: proc(t: ^testing.T) {
+	root := fmt.tprintf("/tmp/mimail-accounts-%d", os.get_pid())
+	os.remove_all(root)
+	defer os.remove_all(root)
+	os.make_directory_all(fmt.tprintf("%s/mimail", root))
+	old, had_old := os.lookup_env("MIAGENT_CONFIG_DIR", context.temp_allocator)
+	defer {
+		if had_old do _ = os.set_env("MIAGENT_CONFIG_DIR", old)
+		else do os.unset_env("MIAGENT_CONFIG_DIR")
+	}
+	os.set_env("MIAGENT_CONFIG_DIR", root)
+	path := accounts_path()
+	defer delete(path)
+	body := `{
+	  "accounts": [{
+	    "address": "test@rsnotifier.com",
+	    "display_name": "Test",
+	    "domain": "rsnotifier.com",
+	    "source": "ssh",
+	    "ssh_host": "ssh.rsnotifier.com",
+	    "ssh_user": "mimail",
+	    "inbox_path": "/srv/mail/test",
+	    "archive_path": "/srv/mail-archive/test",
+	    "scan": ["new"]
+	  }]
+	}`
+	testing.expect_value(t, os.write_entire_file(path, body), nil)
+	accounts, err := accounts_load()
+	defer accounts_destroy(accounts)
+	testing.expect_value(t, err, "")
+	if !testing.expect_value(t, len(accounts), 1) do return
+	testing.expect_value(t, accounts[0].source, "ssh")
+	testing.expect_value(t, accounts[0].ssh_host, "ssh.rsnotifier.com")
+	testing.expect(t, accounts[0].scan_new)
+	testing.expect(t, !accounts[0].scan_cur)
+	testing.expect_value(t, accounts[0].archive_max_bytes, DEFAULT_ARCHIVE_MAX_BYTES)
+	testing.expect(t, len(accounts[0].ssh_key) > 0)
+}

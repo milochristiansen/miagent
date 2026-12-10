@@ -229,3 +229,43 @@ test_agent_sessions_and_drafts :: proc(t: ^testing.T) {
 	defer draft_row_destroy(&row2)
 	testing.expect_value(t, row2.body_text, "Updated")
 }
+
+@(test)
+test_account_upsert_keeps_source_fields :: proc(t: ^testing.T) {
+	s, err := store_open(":memory:")
+	if !testing.expectf(t, len(err) == 0, "store_open: %s", err) do return
+	defer store_close(&s)
+
+	input := Account_Input{
+		address = "test@rsnotifier.com",
+		display_name = "Test",
+		domain = "rsnotifier.com",
+		color = "#81a2be",
+		source = "ssh",
+		ssh_host = "ssh.rsnotifier.com",
+		ssh_user = "mimail",
+		inbox_path = "/srv/mail/test",
+		archive_path = "/srv/mail-archive/test",
+		scan_new = true,
+		scan_cur = false,
+		archive_max_bytes = 1234,
+		archive_min_free_bytes = 567,
+	}
+	id, uerr := store_upsert_account(&s, input)
+	if !testing.expectf(t, len(uerr) == 0, "upsert: %s", uerr) do return
+	row, found, gerr := store_get_account(&s, id)
+	defer account_row_destroy(&row)
+	if !testing.expectf(t, len(gerr) == 0 && found, "get account: %s", gerr) do return
+	testing.expect_value(t, row.source, "ssh")
+	testing.expect_value(t, row.ssh_host, "ssh.rsnotifier.com")
+	testing.expect_value(t, row.ssh_user, "mimail")
+	testing.expect(t, row.scan_new)
+	testing.expect(t, !row.scan_cur)
+	testing.expect_value(t, row.archive_max_bytes, i64(1234))
+	testing.expect_value(t, row.archive_min_free_bytes, i64(567))
+
+	input.display_name = "Test Inbox"
+	again, aerr := store_upsert_account(&s, input)
+	testing.expect_value(t, aerr, "")
+	testing.expect_value(t, again, id)
+}

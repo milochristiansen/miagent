@@ -17,12 +17,19 @@ time_to_now :: proc() -> i64 {
 }
 
 Account_Input :: struct {
-	address:      string,
-	display_name: string,
-	domain:       string,
-	color:        string,
-	inbox_path:   string,
-	archive_path: string,
+	address:                string,
+	display_name:           string,
+	domain:                 string,
+	color:                   string,
+	source:                 string, // local | ssh
+	ssh_host:               string,
+	ssh_user:               string,
+	inbox_path:             string,
+	archive_path:           string,
+	scan_new:               bool,
+	scan_cur:               bool,
+	archive_max_bytes:      i64,
+	archive_min_free_bytes: i64,
 }
 
 Thread_Input :: struct {
@@ -71,8 +78,13 @@ Account_Row :: struct {
 	id:                     i64,
 	address:                string,
 	display_name:           string,
+	source:                 string,
+	ssh_host:               string,
+	ssh_user:               string,
 	inbox_path:             string,
 	archive_path:           string,
+	scan_new:               bool,
+	scan_cur:               bool,
 	archive_max_bytes:      i64,
 	archive_min_free_bytes: i64,
 }
@@ -123,11 +135,23 @@ store_close :: proc(store: ^Store) {
 }
 
 store_insert_account :: proc(store: ^Store, input: Account_Input) -> (id: i64, err: string) {
+	source := len(input.source) > 0 ? input.source : "local"
+	max_bytes := input.archive_max_bytes
+	if max_bytes <= 0 do max_bytes = 250 * 1024 * 1024 * 1024
+	min_free := input.archive_min_free_bytes
+	if min_free <= 0 do min_free = 20 * 1024 * 1024 * 1024
+	scan_new := input.scan_new
+	scan_cur := input.scan_cur
+	if !scan_new && !scan_cur {
+		scan_new = true
+		scan_cur = true
+	}
 	stmt, prep_err := stmt_prepare(store.db, `
 		INSERT INTO accounts
-			(address, display_name, domain, color, inbox_path, archive_path,
+			(address, display_name, domain, color, source, ssh_host, ssh_user,
+			 inbox_path, archive_path, scan_new, scan_cur,
 			 archive_max_bytes, archive_min_free_bytes)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
 	if len(prep_err) > 0 do return 0, prep_err
 	defer stmt_finalize(&stmt)
 
@@ -135,14 +159,61 @@ store_insert_account :: proc(store: ^Store, input: Account_Input) -> (id: i64, e
 	stmt_bind_text(stmt, 2, input.display_name)
 	stmt_bind_text(stmt, 3, input.domain)
 	stmt_bind_text(stmt, 4, input.color)
-	stmt_bind_text(stmt, 5, input.inbox_path)
-	stmt_bind_text(stmt, 6, input.archive_path)
-	stmt_bind_i64(stmt, 7, 250 * 1024 * 1024 * 1024)
-	stmt_bind_i64(stmt, 8, 20 * 1024 * 1024 * 1024)
+	stmt_bind_text(stmt, 5, source)
+	stmt_bind_text(stmt, 6, input.ssh_host)
+	stmt_bind_text(stmt, 7, input.ssh_user)
+	stmt_bind_text(stmt, 8, input.inbox_path)
+	stmt_bind_text(stmt, 9, input.archive_path)
+	stmt_bind_i64(stmt, 10, scan_new ? 1 : 0)
+	stmt_bind_i64(stmt, 11, scan_cur ? 1 : 0)
+	stmt_bind_i64(stmt, 12, max_bytes)
+	stmt_bind_i64(stmt, 13, min_free)
 	if rc := stmt_step(stmt); rc != SQLITE_DONE {
 		return 0, db_errmsg(store.db)
 	}
 	return db_last_insert_rowid(store.db), ""
+}
+
+// store_upsert_account keeps the DB row in sync with accounts.json. Existing
+// accounts are updated in place so message/rule foreign keys stay stable.
+store_upsert_account :: proc(store: ^Store, input: Account_Input) -> (id: i64, err: string) {
+	existing_id, found, ferr := store_account_id_by_address(store, input.address)
+	if len(ferr) > 0 do return 0, ferr
+	if !found do return store_insert_account(store, input)
+	source := len(input.source) > 0 ? input.source : "local"
+	max_bytes := input.archive_max_bytes
+	if max_bytes <= 0 do max_bytes = 250 * 1024 * 1024 * 1024
+	min_free := input.archive_min_free_bytes
+	if min_free <= 0 do min_free = 20 * 1024 * 1024 * 1024
+	scan_new := input.scan_new
+	scan_cur := input.scan_cur
+	if !scan_new && !scan_cur {
+		scan_new = true
+		scan_cur = true
+	}
+	stmt, prep_err := stmt_prepare(store.db, `
+		UPDATE accounts SET display_name = ?, domain = ?, color = ?, source = ?,
+		       ssh_host = ?, ssh_user = ?, inbox_path = ?, archive_path = ?,
+		       scan_new = ?, scan_cur = ?, archive_max_bytes = ?,
+		       archive_min_free_bytes = ?, enabled = 1
+		WHERE id = ?`)
+	if len(prep_err) > 0 do return 0, prep_err
+	defer stmt_finalize(&stmt)
+	stmt_bind_text(stmt, 1, input.display_name)
+	stmt_bind_text(stmt, 2, input.domain)
+	stmt_bind_text(stmt, 3, input.color)
+	stmt_bind_text(stmt, 4, source)
+	stmt_bind_text(stmt, 5, input.ssh_host)
+	stmt_bind_text(stmt, 6, input.ssh_user)
+	stmt_bind_text(stmt, 7, input.inbox_path)
+	stmt_bind_text(stmt, 8, input.archive_path)
+	stmt_bind_i64(stmt, 9, scan_new ? 1 : 0)
+	stmt_bind_i64(stmt, 10, scan_cur ? 1 : 0)
+	stmt_bind_i64(stmt, 11, max_bytes)
+	stmt_bind_i64(stmt, 12, min_free)
+	stmt_bind_i64(stmt, 13, existing_id)
+	if rc := stmt_step(stmt); rc != SQLITE_DONE do return 0, db_errmsg(store.db)
+	return existing_id, ""
 }
 
 store_insert_thread :: proc(store: ^Store, input: Thread_Input) -> (id: i64, err: string) {
@@ -459,7 +530,8 @@ store_sync_log_finish :: proc(store: ^Store, id: i64, listed, fetched, archived,
 
 store_get_account :: proc(store: ^Store, id: i64) -> (row: Account_Row, found: bool, err: string) {
 	stmt, prep_err := stmt_prepare(store.db, `
-		SELECT id, address, display_name, inbox_path, archive_path,
+		SELECT id, address, display_name, source, ssh_host, ssh_user,
+		       inbox_path, archive_path, scan_new, scan_cur,
 		       archive_max_bytes, archive_min_free_bytes
 		FROM accounts WHERE id = ?`)
 	if len(prep_err) > 0 do return {}, false, prep_err
@@ -472,10 +544,15 @@ store_get_account :: proc(store: ^Store, id: i64) -> (row: Account_Row, found: b
 		id = stmt_column_i64(stmt, 0),
 		address = stmt_column_text(stmt, 1),
 		display_name = stmt_column_text(stmt, 2),
-		inbox_path = stmt_column_text(stmt, 3),
-		archive_path = stmt_column_text(stmt, 4),
-		archive_max_bytes = stmt_column_i64(stmt, 5),
-		archive_min_free_bytes = stmt_column_i64(stmt, 6),
+		source = stmt_column_text(stmt, 3),
+		ssh_host = stmt_column_text(stmt, 4),
+		ssh_user = stmt_column_text(stmt, 5),
+		inbox_path = stmt_column_text(stmt, 6),
+		archive_path = stmt_column_text(stmt, 7),
+		scan_new = stmt_column_i64(stmt, 8) != 0,
+		scan_cur = stmt_column_i64(stmt, 9) != 0,
+		archive_max_bytes = stmt_column_i64(stmt, 10),
+		archive_min_free_bytes = stmt_column_i64(stmt, 11),
 	}, true, ""
 }
 
@@ -533,6 +610,9 @@ message_rows_destroy :: proc(rows: ^[]Message_Row) {
 account_row_destroy :: proc(row: ^Account_Row) {
 	delete(row.address)
 	delete(row.display_name)
+	delete(row.source)
+	delete(row.ssh_host)
+	delete(row.ssh_user)
 	delete(row.inbox_path)
 	delete(row.archive_path)
 	row^ = {}

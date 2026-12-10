@@ -200,6 +200,8 @@ mimail/           MiMail mail frontend (M1 shell) + planning handoff
   archive.c       zstd compression + flock shim for the archive
   store/          package `store`: schema, SQLite, mail rows, FTS, agent events/undo, notifications, model usage
   maildir/        package `maildir`: new/cur enumeration, stat, SHA-256
+  ssh/            dedicated SSH transport, remote Maildir list/fetch/archive/prune
+  source/         local/SSH mail source abstraction used by ingest
   mime/           package `mime`: tolerant headers/multipart/QP/base64/HTML-to-text
   ingest/         package `ingest`: Maildir -> MIME -> raw copy -> SQLite -> archive
   archive/        package `archive`: zstd put/restore, manifest, lock, cap pruning
@@ -207,7 +209,7 @@ mimail/           MiMail mail frontend (M1 shell) + planning handoff
   rules/          package `rules`: stored-program input/output, dry-run tests, execution, audit, undo
   quickrule/      package `quickrule`: JSON condition/action vocabulary -> psychoscript
   notify/         package `notify`: notify-send bridge + quiet-hours policy
-  config/         package `mailconfig`: mail-specific config.json load/save
+  config/         package `mailconfig`: config.json + accounts.json load/save
   agent/          package `agent`: code-mode prompt, program extraction, sandbox run, audit
     session.odin  CLI-compatible JSONL sessions + gui-sessions.json under <config>/sessions/mimail
   clef/           package `clef`: Cloudflare Clef decision-model client
@@ -234,5 +236,6 @@ tests/            bash, MCP bridge, Agent Skills, and install smoke tests + mock
 Makefile          desktop/CLI/MCP/MiMail builds; `make code-runtime` builds the Rust staticlib
 scripts/
   bootstrap.sh    fetch + build pinned native dependencies
+  mimail-ssh-setup.sh  generate/install the MiMail-only SSH key
   preview.py      ASCII screenshot preview helper (dev aid)
 ```

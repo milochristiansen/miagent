@@ -1868,6 +1868,104 @@ mimail_frame :: proc(app: ^Mimail_App) {
 	draw_notifications(app, list)
 }
 
+notify_new_ingest :: proc(app: ^Mimail_App, before_unread: i64) {
+	after_unread, after_err := store.store_unread_notification_count(&app.db)
+	if len(after_err) > 0 {
+		delete(after_err)
+		return
+	}
+	if after_unread <= before_unread do return
+	notes, nerr := store.store_list_unread_notifications(&app.db, 1)
+	if len(nerr) > 0 {
+		delete(nerr)
+		return
+	}
+	defer store.notification_rows_destroy(&notes)
+	if len(notes) == 0 do return
+	cfg := notify.config_from_values(app.mail_config.system_notifications,
+		app.mail_config.quiet_start, app.mail_config.quiet_end)
+	cfg = notify.apply_env_overrides(cfg)
+	sent, send_err := notify.send(notes[0].title, notes[0].body, cfg)
+	if sent do fmt.printf("mimail system notification sent\n")
+	if len(send_err) > 0 {
+		fmt.eprintln("mimail system notification:", send_err)
+		delete(send_err)
+	}
+}
+
+// configured_accounts_ingest loads accounts.json, upserts every account into
+// SQLite, and ingests each one through its configured local/SSH source.
+configured_accounts_ingest :: proc(app: ^Mimail_App) -> bool {
+	accounts, note := mailconfig.accounts_load()
+	if len(note) > 0 {
+		fmt.eprintln("mimail accounts:", note)
+		delete(note)
+	}
+	if len(accounts) == 0 {
+		mailconfig.accounts_destroy(accounts)
+		return false
+	}
+	defer mailconfig.accounts_destroy(accounts)
+
+	for cfg in accounts {
+		input := store.Account_Input{
+			address = cfg.address,
+			display_name = cfg.display_name,
+			domain = cfg.domain,
+			color = cfg.color,
+			source = cfg.source,
+			ssh_host = cfg.ssh_host,
+			ssh_user = cfg.ssh_user,
+			inbox_path = cfg.inbox_path,
+			archive_path = cfg.archive_path,
+			scan_new = cfg.scan_new,
+			scan_cur = cfg.scan_cur,
+			archive_max_bytes = cfg.archive_max_bytes,
+			archive_min_free_bytes = cfg.archive_min_free_bytes,
+		}
+		account, aerr := store.store_upsert_account(&app.db, input)
+		if len(aerr) > 0 {
+			fmt.eprintln("mimail account:", aerr)
+			delete(aerr)
+			continue
+		}
+		row, found, rerr := store.store_get_account(&app.db, account)
+		if len(rerr) > 0 {
+			fmt.eprintln("mimail account:", rerr)
+			delete(rerr)
+			continue
+		}
+		if !found do continue
+		opts := ingest.Ingest_Options{
+			source_kind = cfg.source == "ssh" ? .SSH : .Local,
+			maildir_root = row.inbox_path,
+			raw_dir = fmt.tprintf("%s/raw", app.data_dir),
+			archive_root = row.archive_path,
+			archive_max_bytes = row.archive_max_bytes,
+			archive_min_free_bytes = row.archive_min_free_bytes,
+			scan_new = row.scan_new,
+			scan_cur = row.scan_cur,
+			ssh_host = row.ssh_host,
+			ssh_user = row.ssh_user,
+			ssh_key = cfg.ssh_key,
+			ssh_config = cfg.ssh_config,
+		}
+		before_unread, before_err := store.store_unread_notification_count(&app.db)
+		if len(before_err) > 0 do delete(before_err)
+		stats, warnings := ingest.ingest_account(&app.db, account, opts)
+		fmt.printf("mimail ingest %s: %d listed, %d inserted, %d duplicates, %d archived, %d pruned, %d rules (%d matched, %d notified), %d failed\n",
+			cfg.address, stats.listed, stats.inserted, stats.duplicates, stats.archived, stats.pruned,
+			stats.rules_run, stats.rules_matched, stats.notifications, stats.failed)
+		notify_new_ingest(app, before_unread)
+		if len(warnings) > 0 {
+			fmt.eprintln("mimail ingest warnings:", warnings)
+			delete(warnings)
+		}
+		store.account_row_destroy(&row)
+	}
+	return true
+}
+
 main :: proc() {
 	win_cfg := ui.Window_Config{
 		title = "MiMail",
@@ -1942,7 +2040,9 @@ main :: proc() {
 			app.db = st
 			app.store_ready = true
 			maildir_root := os.get_env("MIMAIL_MAILDIR", context.temp_allocator)
-			if len(maildir_root) > 0 {
+			if configured_accounts_ingest(&app) {
+				// accounts.json is the real source; the env fallback is for dev fixtures.
+			} else if len(maildir_root) > 0 {
 				address := os.get_env("MIMAIL_ADDRESS", context.temp_allocator)
 				if len(address) == 0 do address = "milo@northstar.dev"
 				display_name := os.get_env("MIMAIL_NAME", context.temp_allocator)
