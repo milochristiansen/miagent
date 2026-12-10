@@ -2391,18 +2391,21 @@ draw_agent_result :: proc(app: ^Mimail_App, list: ^ui.ImDrawList, x, y, w: f32) 
 			}
 		}
 		bx += 68
-		if ui.button(list, ui.zstr("##result-enable"), ui.rect(bx, card.y + 22, 62, 26), "Enable", f.ui, 10.5,
+		idx := find_rule_index(app, r.id)
+		enabled := idx >= 0 && app.rules[idx].enabled
+		if ui.button(list, ui.zstr("##result-enable"), ui.rect(bx, card.y + 22, 70, 26),
+			enabled ? "Disable" : "Enable", f.ui, 10.5,
 			th.bg, th.green, th.green, th.green, 5) {
-			if err := store.store_set_rule_enabled(&app.db, r.id, true); len(err) > 0 {
+			if err := store.store_set_rule_enabled(&app.db, r.id, !enabled); len(err) > 0 {
 				fmt.eprintln("mimail rule enable:", err)
 				delete(err)
 			} else {
 				load_rules(app)
 				delete(r.note)
-				r.note = strings.clone("Enabled.")
+				r.note = strings.clone(enabled ? "Disabled." : "Enabled.")
 			}
 		}
-		bx += 68
+		bx += 76
 	}
 	if ui.button(list, ui.zstr("##result-close"), ui.rect(card.x + card.w - 28, card.y + 8, 20, 20), "x", f.ui, 10,
 		th.fg_faint, th.bg_panel, th.bg_hover, th.bg_active, 4, th.border_soft) {
