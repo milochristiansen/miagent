@@ -38,3 +38,19 @@ test_extract_agent_test_result :: proc(t: ^testing.T) {
 	testing.expect_value(t, r.kind, "test")
 	testing.expect_value(t, r.note, "matched 3 of 20")
 }
+
+@(test)
+test_extract_agent_sources :: proc(t: ^testing.T) {
+	calls := `[
+	  {"name":"mail.getMessage","args":"[42]",
+	   "result":"{\"id\":42,\"subject\":\"Invoice due\"}"},
+	  {"name":"mail.search","args":"[\"vendor\"]",
+	   "result":"[{\"id\":42,\"subject\":\"Invoice due\"},{\"id\":43,\"subject\":\"Receipt\"}]"}
+	]`
+	sources := extract_agent_sources(calls)
+	defer agent_sources_clear(&sources)
+	testing.expect_value(t, len(sources), 2)
+	testing.expect_value(t, sources[0].id, i64(42))
+	testing.expect_value(t, sources[0].subject, "Invoice due")
+	testing.expect_value(t, sources[1].id, i64(43))
+}

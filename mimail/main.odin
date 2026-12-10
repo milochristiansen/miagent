@@ -338,6 +338,7 @@ Mimail_App :: struct {
 	agent_title_edit: bool,
 	agent_title_buf: [128]u8,
 	agent_result: Agent_Result,
+	agent_sources: []Agent_Source,
 	session_picker_open: bool,
 	session_choices: []agent.Session_Info,
 	agent_context_enabled: bool,
@@ -356,6 +357,17 @@ Mimail_App :: struct {
 	draft_created_by: string,
 	draft_body: [4096]u8,
 	draft_note: string,
+}
+
+Agent_Source :: struct {
+	id:      i64,
+	subject: string,
+}
+
+agent_sources_clear :: proc(sources: ^[]Agent_Source) {
+	for &src in sources^ do delete(src.subject)
+	delete(sources^)
+	sources^ = nil
 }
 
 Agent_Result :: struct {
@@ -478,6 +490,64 @@ extract_agent_result :: proc(calls_json: string) -> (out: Agent_Result) {
 	return
 }
 
+json_source_id :: proc(v: json.Value) -> i64 {
+	#partial switch x in v {
+	case json.Integer: return i64(x)
+	case json.Float: return i64(x)
+	case json.String:
+		if n, ok := strconv.parse_i64(string(x)); ok do return n
+	}
+	return 0
+}
+
+agent_source_add :: proc(sources: ^[dynamic]Agent_Source, obj: json.Object) {
+	id := json_source_id(obj["id"])
+	subject_val, ok := obj["subject"].(json.String)
+	subject := ok ? strings.trim_space(string(subject_val)) : ""
+	if id <= 0 || len(subject) == 0 do return
+	for src in sources^ do if src.id == id do return
+	append(sources, Agent_Source{id = id, subject = strings.clone(subject)})
+}
+
+extract_agent_sources :: proc(calls_json: string) -> (out: []Agent_Source) {
+	if len(calls_json) == 0 do return
+	value, err := json.parse_string(calls_json)
+	if err != nil do return
+	defer json.destroy_value(value)
+	calls, ok := value.(json.Array)
+	if !ok do return
+	sources := make([dynamic]Agent_Source, 0, 4)
+	for call_value in calls {
+		call, cok := call_value.(json.Object)
+		if !cok do continue
+		name_val, _ := call["name"].(json.String)
+		result_val, rok := call["result"].(json.String)
+		if !rok do continue
+		rv, rerr := json.parse_string(string(result_val))
+		if rerr != nil do continue
+		switch string(name_val) {
+		case "mail.getMessage":
+			if obj, is_obj := rv.(json.Object); is_obj do agent_source_add(&sources, obj)
+		case "mail.search":
+			if arr, is_arr := rv.(json.Array); is_arr {
+				for item in arr {
+					if obj, is_obj := item.(json.Object); is_obj do agent_source_add(&sources, obj)
+				}
+			}
+		case "mail.getThread":
+			if obj, is_obj := rv.(json.Object); is_obj {
+				if arr, is_arr := obj["messages"].(json.Array); is_arr {
+					for item in arr {
+						if msg_obj, is_msg := item.(json.Object); is_msg do agent_source_add(&sources, msg_obj)
+					}
+				}
+			}
+		}
+		json.destroy_value(rv)
+	}
+	return sources[:]
+}
+
 poll_agent :: proc(app: ^Mimail_App) {
 	job := app.agent_job
 	if job == nil do return
@@ -544,6 +614,8 @@ poll_agent :: proc(app: ^Mimail_App) {
 	}
 	agent_result_clear(&app.agent_result)
 	app.agent_result = extract_agent_result(turn.host_calls_json)
+	agent_sources_clear(&app.agent_sources)
+	app.agent_sources = extract_agent_sources(turn.host_calls_json)
 	agent.turn_destroy(&turn)
 	load_messages(app)
 	load_rules(app)
@@ -1952,6 +2024,8 @@ load_agent_session :: proc(app: ^Mimail_App) {
 	turnview.view_clear_messages(&app.agent_view)
 	turnview.view_load_history(&app.agent_view, items, app.agent_session_path)
 	agent.session_items_destroy(items)
+	agent_result_clear(&app.agent_result)
+	agent_sources_clear(&app.agent_sources)
 }
 
 ensure_agent_session :: proc(app: ^Mimail_App) {
@@ -1984,6 +2058,8 @@ ensure_agent_session :: proc(app: ^Mimail_App) {
 
 new_agent_session :: proc(app: ^Mimail_App) {
 	turnview.view_clear_messages(&app.agent_view)
+	agent_result_clear(&app.agent_result)
+	agent_sources_clear(&app.agent_sources)
 	delete(app.agent_session_path)
 	delete(app.agent_session_title)
 	app.agent_session_path = ""
@@ -2036,6 +2112,7 @@ submit_agent :: proc(app: ^Mimail_App) {
 	}
 	ensure_agent_session(app)
 	agent_result_clear(&app.agent_result)
+	agent_sources_clear(&app.agent_sources)
 	app.agent_draft_id = 0
 	delete(app.draft_subject)
 	app.draft_subject = ""
@@ -2132,6 +2209,36 @@ draw_session_picker :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 find_rule_index :: proc(app: ^Mimail_App, id: string) -> int {
 	for rule, i in app.rules do if rule.id == id do return i
 	return -1
+}
+
+draw_agent_sources :: proc(app: ^Mimail_App, list: ^ui.ImDrawList, x, y, w: f32) {
+	if len(app.agent_sources) == 0 do return
+	th := app.th
+	f := app.f
+	ui.text_font(list, f.mono, 9.5, x, y + 4, th.fg_faint, "SOURCES")
+	cx := x + 62
+	for src, i in app.agent_sources {
+		label := src.subject
+		lw, _ := ui.measure(f.ui, 10.5, label)
+		chip_w := min(lw + 18, 230)
+		if cx + chip_w > x + w - 4 do break
+		chip := ui.rect(cx, y, chip_w, 24)
+		hovered := false
+		if ui.hit(ui.zstr(fmt.tprintf("##source-%d", i)), chip) {
+			for msg, mi in app.messages {
+				if msg.id == src.id {
+					select_message(app, mi)
+					app.view = .Mail
+					break
+				}
+			}
+		}
+		hovered = ui.mi_hit_hovered()
+		ui.panel(list, chip, hovered ? th.bg_hover : th.bg_raised, 5, th.border_soft, 1)
+		ui.text_elided(list, f.ui, 10.5, chip.x + 8, chip.y + 6, chip.w - 14, th.fg_dim, label)
+		if hovered do ui.tooltip(fmt.tprintf("#%d · %s", src.id, src.subject))
+		cx += chip_w + 6
+	}
 }
 
 draw_agent_result :: proc(app: ^Mimail_App, list: ^ui.ImDrawList, x, y, w: f32) {
@@ -2317,9 +2424,12 @@ draw_agent :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 	composer_h := f32(92)
 	composer_y := h - composer_h - 16
 	result_h := len(app.agent_result.kind) > 0 ? f32(82) : 0
-	result_card_y := composer_y - result_h
+	sources_h := len(app.agent_sources) > 0 ? f32(30) : 0
+	sources_y := composer_y - sources_h
+	result_card_y := sources_y - result_h
 	draft_card_y := result_card_y - (app.agent_draft_id > 0 ? 78 : 0)
 	clip_bottom := composer_y - 8
+	if sources_h > 0 do clip_bottom = min(clip_bottom, sources_y - 8)
 	if len(app.agent_result.kind) > 0 do clip_bottom = min(clip_bottom, result_card_y - 8)
 	if app.agent_draft_id > 0 do clip_bottom = min(clip_bottom, draft_card_y - 8)
 	ui.mi_clip_push(list, chat_x, 74, chat_x + chat_w, clip_bottom)
@@ -2336,6 +2446,9 @@ draw_agent :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 	}
 	ui.mi_clip_pop(list)
 
+	if sources_h > 0 {
+		draw_agent_sources(app, list, chat_x, sources_y, chat_w)
+	}
 	if len(app.agent_result.kind) > 0 {
 		draw_agent_result(app, list, chat_x, result_card_y, chat_w)
 	}
@@ -2459,6 +2572,33 @@ draw_settings :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 	}
 	if len(q.note) > 0 {
 		ui.text_font(list, f.ui, 11, card.x + 160, y + 9, th.fg_dim, q.note)
+	}
+
+	source_card := ui.rect(x + 24, 382, min(f32(560), w - 48), 150)
+	ui.panel(list, source_card, th.bg_panel, 8, th.border_soft, 1)
+	ui.text_font(list, f.ui, 15, source_card.x + 18, source_card.y + 14, th.fg, "Mail sources")
+	ui.text_font(list, f.ui, 11, source_card.x + 18, source_card.y + 36, th.fg_faint,
+		"accounts.json drives local/SSH Maildirs and remote archive caps.")
+	ui.text_font(list, f.ui, 11.5, source_card.x + 18, source_card.y + 62, th.fg_dim,
+		fmt.tprintf("%d account%s loaded", len(app.account_choices), len(app.account_choices) == 1 ? "" : "s"))
+	if ui.button(list, ui.zstr("##settings-sync"), ui.rect(source_card.x + 18, source_card.y + 92, 130, 30),
+		"Sync now", f.ui, 12, th.fg, th.bg_raised, th.bg_hover, th.bg_active, 6, th.border_soft) {
+		if configured_accounts_ingest(app) {
+			load_accounts(app)
+			load_messages(app)
+			load_labels(app)
+			delete(q.note)
+			q.note = strings.clone("Sync complete.")
+		} else {
+			delete(q.note)
+			q.note = strings.clone("No accounts.json configured.")
+		}
+	}
+	if ui.button(list, ui.zstr("##settings-accounts"), ui.rect(source_card.x + 158, source_card.y + 92, 150, 30),
+		"Open accounts file", f.ui, 12, th.fg_dim, th.bg_panel, th.bg_hover, th.bg_active, 6, th.border_soft) {
+		path := mailconfig.accounts_path()
+		defer delete(path)
+		ui.mi_open_path(ui.zstr(path))
 	}
 }
 
@@ -2801,6 +2941,7 @@ main :: proc() {
 		if len(app.session_choices) > 0 do agent.session_rows_destroy(&app.session_choices)
 		if len(app.account_choices) > 0 do store.account_rows_destroy(app.account_choices)
 		agent_result_clear(&app.agent_result)
+		agent_sources_clear(&app.agent_sources)
 		delete(app.agent_rule_id)
 		delete(app.agent_rule_name)
 		delete(app.agent_rule_source)
