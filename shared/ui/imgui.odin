@@ -232,8 +232,16 @@ KEY_0 :: ImGuiKey(536)
 KEY_9 :: ImGuiKey(545)
 KEY_A :: ImGuiKey(546)
 KEY_C :: ImGuiKey(548)
+KEY_D :: ImGuiKey(549)
+KEY_E :: ImGuiKey(550)
+KEY_F :: ImGuiKey(551)
+KEY_J :: ImGuiKey(555)
+KEY_K :: ImGuiKey(556)
+KEY_R :: ImGuiKey(563)
+KEY_U :: ImGuiKey(566)
 KEY_V :: ImGuiKey(567)
 KEY_Z :: ImGuiKey(571)
+KEY_SLASH :: ImGuiKey(600)
 
 // Convenience
 ivec2 :: proc(x, y: f32) -> ImVec2 { return ImVec2{x, y} }

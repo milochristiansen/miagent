@@ -269,3 +269,34 @@ test_account_upsert_keeps_source_fields :: proc(t: ^testing.T) {
 	testing.expect_value(t, aerr, "")
 	testing.expect_value(t, again, id)
 }
+
+@(test)
+test_label_filter_returns_inbox_messages :: proc(t: ^testing.T) {
+	s, err := store_open(":memory:")
+	if !testing.expectf(t, len(err) == 0, "store_open: %s", err) do return
+	defer store_close(&s)
+	account, _ := store_insert_account(&s, Account_Input{
+		address = "label@example.test", display_name = "Label", domain = "example.test",
+		color = "#fff", inbox_path = "/tmp/in", archive_path = "/tmp/arc",
+	})
+	thread, _ := store_insert_thread(&s, Thread_Input{
+		account_id = account, subject_norm = "filter me", last_message_at = 10,
+		message_count = 1, unread_count = 1,
+	})
+	msg, _, _ := store_insert_message(&s, Message_Input{
+		account_id = account, thread_id = thread, raw_sha256 = "label-sha", raw_path = "/tmp/raw",
+		subject = "Filter me", from_json = `[{"name":"A","address":"a@example.test"}]`,
+		to_json = `[{"name":"B","address":"b@example.test"}]`, received_at = 10,
+		snippet = "body", body_text = "body", from_text = "A a@example.test", to_text_ = "B b@example.test",
+	})
+	testing.expect_value(t, store_apply_label(&s, msg, "ops"), "")
+	rows, lerr := store_messages_for_label(&s, account, "ops", 10)
+	defer message_rows_destroy(&rows)
+	testing.expect_value(t, lerr, "")
+	if !testing.expect_value(t, len(rows), 1) do return
+	testing.expect_value(t, rows[0].id, msg)
+	testing.expect_value(t, store_remove_label(&s, msg, "ops"), "")
+	rows2, _ := store_messages_for_label(&s, account, "ops", 10)
+	defer message_rows_destroy(&rows2)
+	testing.expect_value(t, len(rows2), 0)
+}

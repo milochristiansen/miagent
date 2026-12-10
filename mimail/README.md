@@ -18,7 +18,16 @@ make mimail
 ```
 
 Local fixture mode still uses `MIMAIL_MAILDIR`. Real accounts come from
-`$MIAGENT_CONFIG_DIR/mimail/accounts.json` (see `accounts.example.json`; `accounts.test.example.json` points at the VPS test mailbox).
+`$MIAGENT_CONFIG_DIR/mimail/accounts.json` (see `accounts.example.json`;
+`accounts.test.example.json` points at the VPS test mailbox).
+
+The Mail view now has DB-backed search, keyboard navigation, read/archive/trash
+actions, labels, and a thread panel. The Agent view has a session picker,
+structured rule/policy/test result cards, a token budget/pause control, and
+local Reply/Forward/Compose drafts. Sending remains deferred.
+
+Mail keys: `j`/`k` or arrows move, `a` archives, `d` trashes, `u` toggles read,
+`/` or Ctrl-F focuses search, Escape clears search/labels/menus.
 
 ### VPS Maildir over SSH
 
