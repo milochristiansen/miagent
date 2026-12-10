@@ -342,10 +342,12 @@ Mimail_App :: struct {
 	session_picker_open: bool,
 	session_choices: []agent.Session_Info,
 	agent_context_enabled: bool,
+	agent_thread_context_enabled: bool,
 	agent_rule_id: string,
 	agent_rule_name: string,
 	agent_rule_source: string,
 	agent_running: bool,
+	agent_started_at: f64,
 	agent_paused: bool,
 	agent_token_budget: i64,
 	agent_tokens_used: i64,
@@ -357,6 +359,9 @@ Mimail_App :: struct {
 	draft_created_by: string,
 	draft_body: [4096]u8,
 	draft_note: string,
+	draft_suggestion: string,
+	draft_suggestion_open: bool,
+	proofread_job: ^Proofread_Job,
 }
 
 Agent_Source :: struct {
@@ -383,6 +388,39 @@ agent_result_clear :: proc(r: ^Agent_Result) {
 	delete(r.name)
 	delete(r.note)
 	r^ = {}
+}
+
+Proofread_Job :: struct {
+	thread:      ^thread.Thread,
+	mutex:       sync.Mutex,
+	done:        bool,
+	text:        string,
+	err:         string,
+	project_dir: string,
+	subject:     string,
+	body:        string,
+}
+
+proofread_job_destroy :: proc(job: ^Proofread_Job) {
+	if job.thread != nil {
+		thread.join(job.thread)
+		thread.destroy(job.thread)
+	}
+	delete(job.text)
+	delete(job.err)
+	delete(job.project_dir)
+	delete(job.subject)
+	delete(job.body)
+	free(job)
+}
+
+proofread_worker :: proc(job: ^Proofread_Job) {
+	text, err := agent.proofread(job.project_dir, job.subject, job.body)
+	sync.mutex_lock(&job.mutex)
+	job.text = text
+	job.err = err
+	job.done = true
+	sync.mutex_unlock(&job.mutex)
 }
 
 Agent_Job :: struct {
@@ -546,6 +584,50 @@ extract_agent_sources :: proc(calls_json: string) -> (out: []Agent_Source) {
 		json.destroy_value(rv)
 	}
 	return sources[:]
+}
+
+start_proofread :: proc(app: ^Mimail_App) {
+	if app.proofread_job != nil || app.agent_draft_id <= 0 do return
+	job := new(Proofread_Job)
+	job.project_dir = strings.clone(app.data_dir)
+	job.subject = strings.clone(app.draft_subject)
+	job.body = strings.clone(quick_buf_string(app.draft_body[:]))
+	job.thread = thread.create_and_start_with_poly_data(job, proofread_worker)
+	if job.thread == nil {
+		proofread_job_destroy(job)
+		delete(app.draft_note)
+		app.draft_note = strings.clone("Could not start proofreading.")
+		return
+	}
+	app.proofread_job = job
+	delete(app.draft_note)
+	app.draft_note = strings.clone("Proofreading…")
+}
+
+poll_proofread :: proc(app: ^Mimail_App) {
+	job := app.proofread_job
+	if job == nil do return
+	sync.mutex_lock(&job.mutex)
+	done := job.done
+	text := job.text
+	err := job.err
+	job.text = ""
+	job.err = ""
+	sync.mutex_unlock(&job.mutex)
+	if !done do return
+	app.proofread_job = nil
+	proofread_job_destroy(job)
+	delete(app.draft_suggestion)
+	app.draft_suggestion = ""
+	if len(err) > 0 {
+		delete(app.draft_note)
+		app.draft_note = err
+		return
+	}
+	app.draft_suggestion = text
+	app.draft_suggestion_open = true
+	delete(app.draft_note)
+	app.draft_note = strings.clone("Proofread suggestion ready.")
 }
 
 poll_agent :: proc(app: ^Mimail_App) {
@@ -1967,6 +2049,29 @@ agent_context_json :: proc(app: ^Mimail_App) -> string {
 			obj_set_json(&obj, "subject", json.String(strings.clone(msg.subject)))
 			obj_set_json(&obj, "sender", json.String(strings.clone(msg.sender)))
 			obj_set_json(&obj, "priority", json.String(strings.clone(msg.priority)))
+			if app.agent_thread_context_enabled && msg.thread_id > 0 {
+				details, derr := store.store_thread_messages(&app.db, msg.thread_id)
+				if len(derr) == 0 {
+					arr := make(json.Array, 0, min(len(details), 12))
+					for detail, i in details {
+						if i >= 12 do break
+						item := make(json.Object)
+						obj_set_json(&item, "id", json.Integer(detail.id))
+						obj_set_json(&item, "subject", json.String(strings.clone(detail.subject)))
+						obj_set_json(&item, "from", json.String(strings.clone(detail.from_json)))
+						obj_set_json(&item, "received_at", json.Integer(detail.received_at))
+						body := detail.body_text
+						if len(body) > 4000 do body = body[:4000]
+						obj_set_json(&item, "body_text", json.String(strings.clone(body)))
+						append(&arr, item)
+					}
+					obj_set_json(&obj, "thread_message_count", json.Integer(len(details)))
+					obj_set_json(&obj, "thread_messages", arr)
+					store.message_details_destroy(details)
+				} else {
+					delete(derr)
+				}
+			}
 		}
 	}
 	data, err := json.marshal(obj)
@@ -2145,6 +2250,7 @@ submit_agent :: proc(app: ^Mimail_App) {
 	}
 	app.agent_job = job
 	app.agent_running = true
+	app.agent_started_at = glfw.GetTime()
 	app.agent_input = {}
 }
 
@@ -2355,7 +2461,9 @@ draw_agent :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 		export_agent_session(app)
 	}
 	if app.agent_running {
-		ui.text_font(list, f.ui, 11, x + w - 620, 25, th.yellow, "Agent is thinking…")
+		elapsed := max(glfw.GetTime() - app.agent_started_at, 0)
+		ui.text_font(list, f.ui, 11, x + w - 620, 25, th.yellow,
+			fmt.tprintf("Agent is thinking… %.1fs", elapsed))
 		if ui.button(list, ui.zstr("##agent-cancel"), ui.rect(x + w - 466, 18, 100, 26), "Cancel", f.ui, 11,
 			th.fg, th.bg_raised, th.bg_hover, th.bg_active, 5, th.border_soft) {
 			if job := app.agent_job; job != nil {
@@ -2405,6 +2513,15 @@ draw_agent :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 		cy += 48
 		ui.text_font(list, f.ui, 10, ctx_rect.x + 14, cy, th.fg_faint,
 			fmt.tprintf("%s · %s", msg.priority, msg.time))
+		if msg.thread_id > 0 {
+			cy += 22
+			label := app.agent_thread_context_enabled ? "thread context on" : "thread context off"
+			if ui.button(list, ui.zstr("##agent-thread-context"), ui.rect(ctx_rect.x + 14, cy, 150, 22),
+				label, f.ui, 10.5, app.agent_thread_context_enabled ? th.accent : th.fg_faint,
+				th.bg_raised, th.bg_hover, th.bg_active, 4, th.border_soft) {
+				app.agent_thread_context_enabled = !app.agent_thread_context_enabled
+			}
+		}
 	} else {
 		ui.text_font(list, f.ui, 12, ctx_rect.x + 14, cy, th.fg_dim, "No message selected")
 	}
@@ -2515,12 +2632,40 @@ draw_agent :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 				app.draft_editor_open = false
 			}
 		}
-		if ui.button(list, ui.zstr("##draft-close"), ui.rect(modal.x + 150, modal.y + modal.h - 44, 90, 30), "Close", f.ui, 12,
+		proof_label := app.proofread_job != nil ? "Proofreading…" : "Proofread"
+		if ui.button(list, ui.zstr("##draft-proofread"), ui.rect(modal.x + 150, modal.y + modal.h - 44, 110, 30), proof_label, f.ui, 12,
+			th.fg_dim, th.bg_raised, th.bg_hover, th.bg_active, 6, th.border_soft) {
+			start_proofread(app)
+		}
+		if ui.button(list, ui.zstr("##draft-close"), ui.rect(modal.x + 270, modal.y + modal.h - 44, 90, 30), "Close", f.ui, 12,
 			th.fg_dim, th.bg_raised, th.bg_hover, th.bg_active, 6, th.border_soft) {
 			app.draft_editor_open = false
 		}
 		if len(app.draft_note) > 0 {
-			ui.text_font(list, f.ui, 11, modal.x + 260, modal.y + modal.h - 36, th.fg_dim, app.draft_note)
+			ui.text_font(list, f.ui, 11, modal.x + 372, modal.y + modal.h - 36, th.fg_dim, app.draft_note)
+		}
+	}
+
+	if app.draft_suggestion_open {
+		modal := ui.rect(x + (w - 620) * 0.5, 90, 620, 420)
+		ui.panel(list, modal, th.bg_panel, 10, th.border, 1)
+		ui.text_font(list, f.ui, 18, modal.x + 20, modal.y + 16, th.fg, "Proofread suggestion")
+		ui.text_font(list, f.ui, 11, modal.x + 20, modal.y + 40, th.fg_faint,
+			"The draft is unchanged until you apply this suggestion.")
+		ui.mi_clip_push(list, modal.x + 20, modal.y + 66, modal.x + modal.w - 20, modal.y + modal.h - 58)
+		_ = markdown.draw_markdown(list, f.ui, f.mono, 13.5, modal.x + 20, modal.y + 66,
+			modal.w - 40, th, app.draft_suggestion, th.fg)
+		ui.mi_clip_pop(list)
+		if ui.button(list, ui.zstr("##suggest-apply"), ui.rect(modal.x + 20, modal.y + modal.h - 44, 130, 30),
+			"Apply", f.ui, 12, th.bg, th.accent, th.accent_hi, th.accent_hi, 6) {
+			quick_buf_set(app.draft_body[:], app.draft_suggestion)
+			app.draft_suggestion_open = false
+			delete(app.draft_note)
+			app.draft_note = strings.clone("Suggestion applied; save to keep it.")
+		}
+		if ui.button(list, ui.zstr("##suggest-close"), ui.rect(modal.x + 160, modal.y + modal.h - 44, 90, 30),
+			"Dismiss", f.ui, 12, th.fg_dim, th.bg_raised, th.bg_hover, th.bg_active, 6, th.border_soft) {
+			app.draft_suggestion_open = false
 		}
 	}
 }
@@ -2604,6 +2749,7 @@ draw_settings :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 
 mimail_frame :: proc(app: ^Mimail_App) {
 	poll_agent(app)
+	poll_proofread(app)
 	handle_mail_shortcuts(app)
 	if !ui.mi_begin_panel("##mimail", 0, 0, app.width, app.height, true) {
 		ui.igEnd()
@@ -2761,6 +2907,7 @@ main :: proc() {
 		view = .Mail,
 		selected = 0,
 		agent_context_enabled = true,
+		agent_thread_context_enabled = true,
 		agent_token_budget = agent_budget_from_env(),
 	}
 	switch strings.to_lower(os.get_env("MIMAIL_VIEW", context.temp_allocator)) {
@@ -2942,6 +3089,8 @@ main :: proc() {
 		if len(app.account_choices) > 0 do store.account_rows_destroy(app.account_choices)
 		agent_result_clear(&app.agent_result)
 		agent_sources_clear(&app.agent_sources)
+		if app.proofread_job != nil do proofread_job_destroy(app.proofread_job)
+		delete(app.draft_suggestion)
 		delete(app.agent_rule_id)
 		delete(app.agent_rule_name)
 		delete(app.agent_rule_source)

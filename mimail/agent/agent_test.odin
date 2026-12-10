@@ -193,3 +193,12 @@ test_agent_session_export :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(body, "mail.label"))
 	testing.expect(t, strings.contains(body, "Result"))
 }
+
+@(test)
+test_proofread_uses_completion_and_trims :: proc(t: ^testing.T) {
+	f := Fake{reply = "  Revised body.  "}
+	text, err := proofread(".", "Subject", "Original body", fake_complete, &f)
+	defer delete(text)
+	testing.expect_value(t, err, "")
+	testing.expect_value(t, text, "Revised body.")
+}
