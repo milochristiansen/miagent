@@ -348,7 +348,6 @@ Mimail_App :: struct {
 	agent_rule_source: string,
 	agent_running: bool,
 	agent_started_at: f64,
-	agent_paused: bool,
 	agent_token_budget: i64,
 	agent_tokens_used: i64,
 	agent_job: ^Agent_Job,
@@ -690,9 +689,8 @@ poll_agent :: proc(app: ^Mimail_App) {
 		app.agent_tokens_used += i64(turn.usage.input_tokens + turn.usage.output_tokens)
 	}
 	if app.agent_token_budget > 0 && app.agent_tokens_used >= app.agent_token_budget {
-		app.agent_paused = true
 		delete(app.agent_note)
-		app.agent_note = strings.clone("Token budget exhausted; agent paused.")
+		app.agent_note = strings.clone("Token budget exhausted.")
 	}
 	agent_result_clear(&app.agent_result)
 	app.agent_result = extract_agent_result(turn.host_calls_json)
@@ -2175,7 +2173,6 @@ new_agent_session :: proc(app: ^Mimail_App) {
 	app.agent_session_title = ""
 	app.agent_draft_id = 0
 	app.agent_tokens_used = 0
-	app.agent_paused = false
 	app.draft_editor_open = false
 	delete(app.agent_note)
 	app.agent_note = ""
@@ -2211,12 +2208,37 @@ export_agent_session :: proc(app: ^Mimail_App) {
 	app.agent_note = fmt.aprintf("Exported to %s", path)
 }
 
+handle_agent_command :: proc(app: ^Mimail_App, prompt: string) -> bool {
+	if !strings.has_prefix(prompt, "/") do return false
+	command := strings.trim_space(prompt)
+	switch command {
+	case "/new":
+		new_agent_session(app)
+		return true
+	case "/sessions":
+		load_agent_sessions(app)
+		app.session_picker_open = true
+		return true
+	case "/export":
+		export_agent_session(app)
+		return true
+	}
+	delete(app.agent_note)
+	app.agent_note = strings.clone("Unknown command")
+	return true
+}
+
 submit_agent :: proc(app: ^Mimail_App) {
 	prompt := strings.trim_space(quick_buf_string(app.agent_input[:]))
 	if len(prompt) == 0 || !app.store_ready || app.agent_running do return
-	if app.agent_paused || (app.agent_token_budget > 0 && app.agent_tokens_used >= app.agent_token_budget) {
+	if handle_agent_command(app, prompt) {
+		app.agent_input = {}
+		app.agent_input_focus = true
+		return
+	}
+	if app.agent_token_budget > 0 && app.agent_tokens_used >= app.agent_token_budget {
 		delete(app.agent_note)
-		app.agent_note = strings.clone("Agent paused: token budget exhausted. Resume or start a new session.")
+		app.agent_note = strings.clone("Token budget exhausted.")
 		return
 	}
 	ensure_agent_session(app)
@@ -2313,7 +2335,6 @@ draw_session_picker :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 		app.agent_session_path = strings.clone(selected_path)
 		app.agent_session_title = title
 		app.agent_tokens_used = 0
-		app.agent_paused = false
 		load_agent_session(app)
 		app.session_picker_open = false
 	}
@@ -2467,19 +2488,6 @@ draw_agent :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 	// Header: session name, session info, context size.
 	title := len(app.agent_session_title) > 0 ? app.agent_session_title : "Agent"
 	right := chat_x + chat_w
-	if ui.button(list, ui.zstr("##agent-sessions"), ui.rect(right - 338, 18, 108, 26), "Sessions", f.ui, 11,
-		th.fg, th.bg_raised, th.bg_hover, th.bg_active, 5, th.border_soft) {
-		load_agent_sessions(app)
-		app.session_picker_open = !app.session_picker_open
-	}
-	if ui.button(list, ui.zstr("##agent-new-session"), ui.rect(right - 224, 18, 108, 26), "New session", f.ui, 11,
-		th.fg, th.bg_raised, th.bg_hover, th.bg_active, 5, th.border_soft) {
-		new_agent_session(app)
-	}
-	if ui.button(list, ui.zstr("##agent-export"), ui.rect(right - 108, 18, 100, 26), "Export", f.ui, 11,
-		th.fg, th.bg_raised, th.bg_hover, th.bg_active, 5, th.border_soft) {
-		export_agent_session(app)
-	}
 	if app.agent_running {
 		elapsed := max(glfw.GetTime() - app.agent_started_at, 0)
 		ui.text_font(list, f.ui, 11, right - 610, 25, th.yellow,
@@ -2494,17 +2502,9 @@ draw_agent :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 			delete(app.agent_note)
 			app.agent_note = strings.clone("Cancelling after the current model call…")
 		}
-	} else {
-		if ui.button(list, ui.zstr("##agent-pause"), ui.rect(right - 450, 18, 100, 26),
-			app.agent_paused ? "Resume" : "Pause", f.ui, 11,
-			app.agent_paused ? th.yellow : th.fg_dim, th.bg_raised, th.bg_hover, th.bg_active, 5, th.border_soft) {
-			app.agent_paused = !app.agent_paused
-			delete(app.agent_note)
-			app.agent_note = strings.clone(app.agent_paused ? "Paused" : "")
-		}
 	}
 
-	title_w := max(chat_w - 470, 220)
+	title_w := app.agent_running ? chat_w - 140 : chat_w - 24
 	title_rect := ui.rect(chat_x, 10, title_w, 28)
 	if ui.hit(ui.zstr("##agent-title-hit"), title_rect) {
 		app.agent_title_edit = true
@@ -2614,7 +2614,6 @@ draw_agent :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 		theme = th,
 		refocus = refocus,
 		running = app.agent_running,
-		disabled = app.agent_paused,
 		show_attach = true,
 		attach_tooltip = "Attach files",
 	})
