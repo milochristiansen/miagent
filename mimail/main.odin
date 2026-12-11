@@ -1902,10 +1902,6 @@ draw_rules :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 	ui.panel(list, ui.rect(x, 0, w, h), th.bg, 0)
 
 	ui.text_font(list, f.ui, 24, x + 28, 20, th.fg, "Rules")
-	if ui.button(list, ui.zstr("##rules-ask"), ui.rect(x + w - 330, 20, 150, 28), "Ask agent", f.ui, 11.5,
-		th.fg, th.bg_raised, th.bg_hover, th.bg_active, 6, th.border_soft) {
-		ask_agent(app, "Explain the selected rule and suggest concrete improvements.", false)
-	}
 	if ui.button(list, ui.zstr("##new-quick-rule"), ui.rect(x + w - 160, 20, 140, 28), "New quick rule", f.ui, 11.5,
 		th.fg, th.bg_raised, th.bg_hover, th.bg_active, 6, th.border_soft) {
 		app.rule_history_open = false
