@@ -28,8 +28,7 @@ mimail/data/raw/            # local-source rebuild copies only
 mimail/sessions/            # JSONL agent sessions + gui-sessions.json
 ```
 
-`MIMAIL_DATA_DIR` can override the data subtree for tests. The old
-`~/.local/share/mimail` database is migrated once automatically.
+`MIMAIL_DATA_DIR` can override the data subtree for tests.
 
 Local fixture mode still uses `MIMAIL_MAILDIR`. Real accounts come from
 `$MIAGENT_CONFIG_DIR/mimail/accounts.json` (see `accounts.example.json`;
