@@ -497,35 +497,19 @@ draw_conversation :: proc(app: ^App) {
 		return
 	}
 	input_r := rect(composer.x + 14, composer.y + 10 + chips_h, composer.w - 28, 52)
-	igPushStyleColor_Vec4(COL_FRAME_BG, ImVec4{0, 0, 0, 0})
-	igPushStyleColor_Vec4(COL_FRAME_BG_HOVERED, ImVec4{0, 0, 0, 0})
-	igPushStyleColor_Vec4(COL_FRAME_BG_ACTIVE, ImVec4{0, 0, 0, 0})
-	mi_set_cursor_screen(input_r.x, input_r.y)
-	if tab.composer_refocus {
-		igSetKeyboardFocusHere(0)
-		tab.composer_refocus = false
-	}
-	igSetNextItemWidth(input_r.w)
-	// Enter validates the multiline input; Shift+Enter (and Ctrl+Enter) still
-	// insert a newline. Without CtrlEnterForNewLine ImGui writes a newline at
-	// the caret before the key can be handled as a submit.
-	submitted := igInputTextMultiline(
-		"##composer",
-		&tab.composer[0],
-		uint(len(tab.composer)),
-		ivec2(input_r.w, input_r.h),
-		INPUT_TEXT_WORD_WRAP | INPUT_TEXT_CTRL_ENTER_FOR_NEWLINE | INPUT_TEXT_ENTER_RETURNS_TRUE,
-		nil,
-		nil,
-	)
-	active := igIsItemActive()
-	igPopStyleColor(3)
-	if tab.composer[0] == 0 {
-		text_font(list, app.f.ui, 15.0,
-			input_r.x + mi_style_frame_padding_x(),
-			input_r.y + mi_style_frame_padding_y(),
-			th.fg_faint, "Message MiAgent...")
-	}
+	refocus := tab.composer_refocus
+	tab.composer_refocus = false
+	submitted, active := prompt_input(list, Prompt_Input_Options{
+		id = "##composer",
+		buffer = &tab.composer[0],
+		buffer_len = uint(len(tab.composer)),
+		hint = "Message MiAgent...",
+		rect = input_r,
+		font = app.f.ui,
+		font_size = 15.0,
+		theme = th,
+		refocus = refocus,
+	})
 
 	submit :: proc(app: ^App) -> bool {
 		t := app_active_tab(app)

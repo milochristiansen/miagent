@@ -179,6 +179,7 @@ shared/
     imgui.odin      cimgui bindings
     fonts.odin      font candidates, load/merge helpers, shared load_fonts(theme)
     window.odin     shared GLFW/ImGui bootstrap, frame begin/present, PPM capture
+    prompt.odin     shared multiline prompt input for MiAgent + MiMail
     selection.odin  transcript drag-selection state and clipboard copy
     system.odin     open-URI/path + stb_image/libcurl shims
   turnview/       package `turnview`: shared transcript state + event application

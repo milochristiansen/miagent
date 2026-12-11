@@ -321,3 +321,5 @@ window_present :: ui.window_present
 window_platform_from_env :: ui.window_platform_from_env
 mono_px_for_theme :: ui.mono_px_for_theme
 capture_framebuffer :: ui.capture_framebuffer
+Prompt_Input_Options :: ui.Prompt_Input_Options
+prompt_input :: ui.prompt_input

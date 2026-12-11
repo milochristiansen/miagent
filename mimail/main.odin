@@ -508,13 +508,13 @@ extract_agent_result :: proc(calls_json: string) -> (out: Agent_Result) {
 			out.kind = strings.clone("rule")
 			out.id = strings.clone(result_id)
 			out.name = strings.clone(args_name)
-			out.note = strings.clone("Saved disabled; test before enabling.")
+			out.note = strings.clone("Disabled")
 		case "mail.saveModelPolicy":
 			agent_result_clear(&out)
 			out.kind = strings.clone("policy")
 			out.id = strings.clone(result_id)
 			out.name = strings.clone(args_name)
-			out.note = strings.clone("Model policy saved.")
+			out.note = strings.clone("Saved")
 		case "mail.runRuleTests":
 			agent_result_clear(&out)
 			out.kind = strings.clone("test")
@@ -1049,8 +1049,6 @@ draw_daily :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 	h := app.height
 	ui.panel(list, ui.rect(x, 0, w, h), th.bg, 0)
 	ui.text_font(list, f.ui, 24, x + 28, 20, th.fg, "Daily")
-	ui.text_font(list, f.ui, SMALL_PX, x + 28, 54, th.fg_faint,
-		"Deterministic cards from SQLite, with optional model prose.")
 
 	if ui.button(list, ui.zstr("##daily-generate"), ui.rect(x + w - 320, 20, 150, 28), "Generate brief", f.ui, 11.5,
 		th.fg, th.bg_raised, th.bg_hover, th.bg_active, 6, th.border_soft) {
@@ -1151,7 +1149,7 @@ draw_rail :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 	ui.text_font(list, f.ui, TINY_PX, 20, y, th.fg_faint, "LABELS")
 	y += 22
 	if len(app.labels) == 0 {
-		ui.text_font(list, f.ui, 11, 36, y - 1, th.fg_faint, "No labels yet")
+		ui.text_font(list, f.ui, 11, 36, y - 1, th.fg_faint, "No labels")
 	} else {
 		for label, i in app.labels {
 			row := ui.rect(10, y - 4, RAIL_W - 20, 22)
@@ -1561,7 +1559,7 @@ draw_label_menu :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 		return
 	}
 	if len(app.labels) == 0 {
-		ui.text_font(list, f.ui, 11, card.x + 18, cy, th.fg_faint, "No labels yet")
+		ui.text_font(list, f.ui, 11, card.x + 18, cy, th.fg_faint, "No labels")
 		cy += 24
 	}
 	ui.mi_set_cursor_screen(card.x + 14, card.y + card.h - 34)
@@ -1706,7 +1704,7 @@ draw_reader :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 	hint := ui.rect(x + 24, h - 54, w - 48, 36)
 	ui.panel(list, hint, ui.alpha(th.bg_raised, 0.8), 6, th.border_soft, 1)
 	ui.text_font(list, f.ui, 11.5, hint.x + 12, hint.y + 11, th.fg_faint,
-		"j/k move · a archive · d trash · u read · Ctrl-F or / search · Labels assigns")
+		"j/k · a · d · u · /")
 
 	if app.why_open && len(msg.priority) > 0 {
 		card := ui.rect(x + w - 390, 150, 360, 132)
@@ -1731,8 +1729,6 @@ draw_activity :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 	h := app.height
 	ui.panel(list, ui.rect(x, 0, w, h), th.bg, 0)
 	ui.text_font(list, f.ui, 24, x + 28, 20, th.fg, "Activity")
-	ui.text_font(list, f.ui, SMALL_PX, x + 28, 54, th.fg_faint,
-		"Every rule and agent run, with a reversible action log.")
 
 	if len(app.events) == 0 {
 		ui.text_font(list, f.ui, 14, x + 28, 110, th.fg_dim, "No agent activity yet.")
@@ -1908,8 +1904,6 @@ draw_rules :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 	ui.panel(list, ui.rect(x, 0, w, h), th.bg, 0)
 
 	ui.text_font(list, f.ui, 24, x + 28, 20, th.fg, "Rules")
-	ui.text_font(list, f.ui, SMALL_PX, x + 28, 54, th.fg_faint,
-		"Stored psychoscript programs. Every run is audited and reversible.")
 	if ui.button(list, ui.zstr("##rules-ask"), ui.rect(x + w - 330, 20, 150, 28), "Ask agent", f.ui, 11.5,
 		th.fg, th.bg_raised, th.bg_hover, th.bg_active, 6, th.border_soft) {
 		ask_agent(app, "Explain the selected rule and suggest concrete improvements.", false)
@@ -2456,7 +2450,6 @@ draw_agent :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 			app.agent_title_edit = false
 		}
 	}
-	ui.text_font(list, f.ui, 11, x + 24, 50, th.fg_faint, "In-process code mode · mail.* host functions")
 	if ui.button(list, ui.zstr("##agent-sessions"), ui.rect(x + w - 354, 18, 108, 26), "Sessions", f.ui, 11,
 		th.fg, th.bg_raised, th.bg_hover, th.bg_active, 5, th.border_soft) {
 		load_agent_sessions(app)
@@ -2525,7 +2518,7 @@ draw_agent :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 			fmt.tprintf("%s · %s", msg.priority, msg.time))
 		if msg.thread_id > 0 {
 			cy += 22
-			label := app.agent_thread_context_enabled ? "thread context on" : "thread context off"
+			label := "Thread"
 			if ui.button(list, ui.zstr("##agent-thread-context"), ui.rect(ctx_rect.x + 14, cy, 150, 22),
 				label, f.ui, 10.5, app.agent_thread_context_enabled ? th.accent : th.fg_faint,
 				th.bg_raised, th.bg_hover, th.bg_active, 4, th.border_soft) {
@@ -2583,21 +2576,24 @@ draw_agent :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 	}
 
 	ui.panel(list, ui.rect(chat_x, composer_y, chat_w, composer_h), th.bg_panel, 7, th.border_soft, 1)
-	ui.text_font(list, f.ui, 10.5, chat_x + 12, composer_y + 10, th.fg_faint,
-		"Ask about this message, or ask the agent to act. Enter runs; writes return undo tokens.")
-	if app.agent_input_focus {
-		ui.igSetKeyboardFocusHere(0)
-		app.agent_input_focus = false
-	}
-	ui.mi_set_cursor_screen(chat_x + 10, composer_y + 30)
-	ui.igSetNextItemWidth(chat_w - 120)
-	submit := ui.igInputText(ui.zstr("##agent-input"), &app.agent_input[0], uint(len(app.agent_input)),
-		ui.INPUT_TEXT_ENTER_RETURNS_TRUE, nil, nil)
-	if ui.button(list, ui.zstr("##agent-run"), ui.rect(chat_x + chat_w - 100, composer_y + 30, 88, 28),
+	refocus := app.agent_input_focus
+	app.agent_input_focus = false
+	submitted, _ := ui.prompt_input(list, ui.Prompt_Input_Options{
+		id = "##agent-input",
+		buffer = &app.agent_input[0],
+		buffer_len = uint(len(app.agent_input)),
+		hint = "Message MiMail…",
+		rect = ui.rect(chat_x + 12, composer_y + 10, chat_w - 120, 58),
+		font = f.ui,
+		font_size = 15.0,
+		theme = th,
+		refocus = refocus,
+	})
+	if ui.button(list, ui.zstr("##agent-run"), ui.rect(chat_x + chat_w - 100, composer_y + 31, 88, 28),
 		app.agent_running ? "Running" : (app.agent_paused ? "Paused" : "Run"), f.ui, 11.5,
 		app.agent_running || app.agent_paused ? th.fg_faint : th.bg,
 		app.agent_running ? th.bg_panel : th.accent,
-		th.bg_hover, th.bg_active, 5) || (submit && !app.agent_running) {
+		th.bg_hover, th.bg_active, 5) || (submitted && !app.agent_running) {
 		submit_agent(app)
 	}
 
@@ -2605,9 +2601,6 @@ draw_agent :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 		modal := ui.rect(x + (w - 620) * 0.5, 70, 620, 500)
 		ui.panel(list, modal, th.bg_panel, 10, th.border, 1)
 		ui.text_font(list, f.ui, 18, modal.x + 20, modal.y + 16, th.fg, "Draft · not sent")
-		ui.text_font(list, f.ui, 11, modal.x + 20, modal.y + 40, th.fg_faint,
-			fmt.tprintf("Local draft · created by %s · sending is user-only and deferred",
-				len(app.draft_created_by) > 0 ? app.draft_created_by : "unknown"))
 		ui.text_font(list, f.ui, 12, modal.x + 20, modal.y + 76, th.fg_dim, "Subject")
 		ui.mi_set_cursor_screen(modal.x + 90, modal.y + 70)
 		ui.igSetNextItemWidth(modal.w - 110)
@@ -2649,8 +2642,6 @@ draw_agent :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 		modal := ui.rect(x + (w - 620) * 0.5, 90, 620, 420)
 		ui.panel(list, modal, th.bg_panel, 10, th.border, 1)
 		ui.text_font(list, f.ui, 18, modal.x + 20, modal.y + 16, th.fg, "Proofread suggestion")
-		ui.text_font(list, f.ui, 11, modal.x + 20, modal.y + 40, th.fg_faint,
-			"The draft is unchanged until you apply this suggestion.")
 		ui.mi_clip_push(list, modal.x + 20, modal.y + 66, modal.x + modal.w - 20, modal.y + modal.h - 58)
 		_ = markdown.draw_markdown(list, f.ui, f.mono, 13.5, modal.x + 20, modal.y + 66,
 			modal.w - 40, th, app.draft_suggestion, th.fg)
@@ -2677,15 +2668,11 @@ draw_settings :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 	h := app.height
 	ui.panel(list, ui.rect(x, 0, w, h), th.bg, 0)
 	ui.text_font(list, f.ui, 24, x + 28, 20, th.fg, "Settings")
-	ui.text_font(list, f.ui, SMALL_PX, x + 28, 54, th.fg_faint,
-		"Mail-specific settings live in ~/.config/miagent/mimail/config.json.")
 
 	q := &app.settings
 	card := ui.rect(x + 24, 92, min(f32(560), w - 48), 270)
 	ui.panel(list, card, th.bg_panel, 8, th.border_soft, 1)
 	ui.text_font(list, f.ui, 15, card.x + 18, card.y + 14, th.fg, "Notifications")
-	ui.text_font(list, f.ui, 11, card.x + 18, card.y + 36, th.fg_faint,
-		"System notifications use notify-send. In-app toasts are always shown.")
 
 	y := card.y + 64
 	quick_toggle(list, "##set-system-notify", card.x + 18, y, &q.system_notifications, "System", f.ui, th)
@@ -2694,7 +2681,6 @@ draw_settings :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 	quick_input("##set-quiet-start", q.quiet_start[:], card.x + 130, y, 120)
 	ui.text_font(list, f.ui, 12, card.x + 270, y + 5, th.fg_dim, "Quiet end")
 	quick_input("##set-quiet-end", q.quiet_end[:], card.x + 360, y, 120)
-	ui.text_font(list, f.ui, 10, card.x + 18, y + 32, th.fg_faint, "HH:MM, local time. Leave both empty to disable quiet hours.")
 	y += 74
 	if ui.button(list, ui.zstr("##settings-save"), ui.rect(card.x + 18, y, 130, 30), "Save settings", f.ui, 12,
 		th.bg, th.accent, th.accent_hi, th.accent_hi, 6) {
@@ -2721,10 +2707,8 @@ draw_settings :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 	source_card := ui.rect(x + 24, 382, min(f32(560), w - 48), 150)
 	ui.panel(list, source_card, th.bg_panel, 8, th.border_soft, 1)
 	ui.text_font(list, f.ui, 15, source_card.x + 18, source_card.y + 14, th.fg, "Mail sources")
-	ui.text_font(list, f.ui, 11, source_card.x + 18, source_card.y + 36, th.fg_faint,
-		"accounts.json drives local/SSH Maildirs and remote archive caps.")
 	ui.text_font(list, f.ui, 11.5, source_card.x + 18, source_card.y + 62, th.fg_dim,
-		fmt.tprintf("%d account%s loaded", len(app.account_choices), len(app.account_choices) == 1 ? "" : "s"))
+		fmt.tprintf("%d account%s", len(app.account_choices), len(app.account_choices) == 1 ? "" : "s"))
 	if ui.button(list, ui.zstr("##settings-sync"), ui.rect(source_card.x + 18, source_card.y + 92, 130, 30),
 		"Sync now", f.ui, 12, th.fg, th.bg_raised, th.bg_hover, th.bg_active, 6, th.border_soft) {
 		if configured_accounts_ingest(app) {
