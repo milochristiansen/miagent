@@ -5,6 +5,7 @@ import "core:strings"
 import "core:os"
 import "core:testing"
 import harness "../../src/harness"
+import mailconfig "../config"
 import store "../store"
 
 Fake :: struct {
@@ -201,4 +202,26 @@ test_proofread_uses_completion_and_trims :: proc(t: ^testing.T) {
 	defer delete(text)
 	testing.expect_value(t, err, "")
 	testing.expect_value(t, text, "Revised body.")
+}
+
+@(test)
+test_legacy_session_dir_migration :: proc(t: ^testing.T) {
+	root := fmt.tprintf("/tmp/mimail-session-migrate-%d", os.get_pid())
+	old := fmt.tprintf("%s/sessions/mimail", root)
+	os.remove_all(root)
+	defer os.remove_all(root)
+	os.make_directory_all(old)
+	testing.expect_value(t, os.write_entire_file(fmt.tprintf("%s/session-1.jsonl", old), "{}"), nil)
+	old_cfg, had_cfg := os.lookup_env("MIAGENT_CONFIG_DIR", context.temp_allocator)
+	defer {
+		if had_cfg do _ = os.set_env("MIAGENT_CONFIG_DIR", old_cfg)
+		else do os.unset_env("MIAGENT_CONFIG_DIR")
+	}
+	os.set_env("MIAGENT_CONFIG_DIR", root)
+	new_root := mailconfig.sessions_path()
+	defer delete(new_root)
+	migrate_legacy_sessions(new_root)
+	testing.expect_value(t, new_root, fmt.tprintf("%s/mimail/sessions", root))
+	testing.expect(t, os.exists(fmt.tprintf("%s/session-1.jsonl", new_root)))
+	testing.expect(t, !os.exists(old))
 }

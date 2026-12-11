@@ -17,6 +17,20 @@ make mimail
 ./build/mimail
 ```
 
+All MiMail state lives under `$MIAGENT_CONFIG_DIR/mimail/`:
+
+```text
+mimail/accounts.json
+mimail/config.json
+mimail/ssh/mimail_ed25519
+mimail/data/mimail.db
+mimail/data/raw/            # local-source rebuild copies only
+mimail/sessions/            # JSONL agent sessions + gui-sessions.json
+```
+
+`MIMAIL_DATA_DIR` can override the data subtree for tests. The old
+`~/.local/share/mimail` database is migrated once automatically.
+
 Local fixture mode still uses `MIMAIL_MAILDIR`. Real accounts come from
 `$MIAGENT_CONFIG_DIR/mimail/accounts.json` (see `accounts.example.json`;
 `accounts.test.example.json` points at the VPS test mailbox).

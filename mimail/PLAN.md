@@ -171,10 +171,10 @@ Paths (XDG):
   mimail/accounts.json              Maildir paths + SSH hosts (no secrets)
   mimail/rules/                     exported program/quick/model rules (source of truth is DB)
   mimail/policy.md                  global natural-language model policy brief
-~/.local/share/mimail/mail.db       SQLite database (not shared with MiAgent)
-~/.local/share/mimail/raw/aa/bb/<sha256>.eml.gz   raw messages, content-addressed
-~/.local/share/mimail/blobs/aa/bb/<sha256>        attachments, content-addressed
-~/.local/share/mimail/tmp/          staging for downloads and HTML temp files
+$MIAGENT_CONFIG_DIR/mimail/data/mimail.db  SQLite database (not shared with MiAgent)
+$MIAGENT_CONFIG_DIR/mimail/data/raw/aa/bb/<sha256>.eml.gz  raw messages, content-addressed
+$MIAGENT_CONFIG_DIR/mimail/data/blobs/aa/bb/<sha256>       attachments, content-addressed
+$MIAGENT_CONFIG_DIR/mimail/data/tmp/       staging for downloads and HTML temp files
 ~/.cache/mimail/                    model cache, thumbnails
 ```
 
@@ -595,7 +595,7 @@ Maildir is strongly preferred. Ask which the server uses before M2.
 
 Because the client stores raw `.eml` locally and the server archive stores compressed originals, there are two recovery paths:
 
-- `mimail import-local-raw` rebuilds the DB from `~/.local/share/mimail/raw/`.
+- `mimail import-local-raw` rebuilds the DB from `$MIAGENT_CONFIG_DIR/mimail/data/raw/`.
 - `mimail import-archive <account>` pulls and re-ingests the server archive (useful after a laptop loss).
 
 Both are user-initiated maintenance commands; neither is exposed to the agent.

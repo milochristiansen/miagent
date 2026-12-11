@@ -2930,13 +2930,20 @@ main :: proc() {
 		delete(config_note)
 	}
 
-	// Mail state is separate from MiAgent's sessions. MIMAIL_DATA_DIR is a
-	// development override; the default follows the plan.
+	// All MiMail state lives under the miagent config directory. The old
+	// ~/.local/share/mimail database is migrated once if it still exists.
+	// MIMAIL_DATA_DIR remains a development/testing override.
 	data_dir := os.get_env("MIMAIL_DATA_DIR", context.temp_allocator)
+	owned_data_dir := ""
 	if len(data_dir) == 0 {
-		home, _ := os.user_home_dir(context.temp_allocator)
-		data_dir = fmt.tprintf("%s/.local/share/mimail", home)
+		if note := mailconfig.migrate_legacy_data_dir(); len(note) > 0 {
+			fmt.eprintln("mimail data migration:", note)
+			delete(note)
+		}
+		owned_data_dir = mailconfig.data_path()
+		data_dir = owned_data_dir
 	}
+	defer if len(owned_data_dir) > 0 do delete(owned_data_dir)
 	if len(data_dir) == 0 do data_dir = "."
 	app.data_dir = strings.clone(data_dir)
 	if !os.exists(data_dir) {

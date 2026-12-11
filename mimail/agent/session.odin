@@ -1,6 +1,6 @@
-// MiMail agent sessions use the same JSONL format as MiAgent sessions. The
-// synthetic project has no on-disk mail directory; its sessions live under the
-// global config dir at sessions/mimail/.
+// MiMail agent sessions use the same JSONL format as MiAgent sessions. They
+// live under the miagent config directory at mimail/sessions/ so all MiMail
+// state stays in one place.
 package agent
 
 import "core:fmt"
@@ -8,6 +8,7 @@ import "core:os"
 import "core:strings"
 import "core:time"
 import harness "../../src/harness"
+import mailconfig "../config"
 import shared_config "../../shared/config"
 import shared_sessions "../../shared/sessions"
 import textutil "../../shared/textutil"
@@ -18,9 +19,29 @@ Session_Info :: shared_sessions.Session_File
 session_rows_destroy :: shared_sessions.files_destroy
 
 session_root :: proc() -> string {
+	root := mailconfig.sessions_path()
+	// One-time migration from the older MiAgent-style location. Do not do this
+	// when a test/custom config root is active; it would move the user's real
+	// sessions into a temporary tree.
+	if len(os.get_env("MIAGENT_CONFIG_DIR", context.temp_allocator)) == 0 {
+		migrate_legacy_sessions(root)
+	}
+	return root
+}
+
+migrate_legacy_sessions :: proc(root: string) {
 	base := shared_config.config_dir_path()
 	defer delete(base)
-	return fmt.aprintf("%s/sessions/mimail", base)
+	old_root := fmt.aprintf("%s/sessions/mimail", base)
+	defer delete(old_root)
+	if !os.exists(root) && os.exists(old_root) {
+		parent := mailconfig.config_dir_path()
+		defer delete(parent)
+		os.make_directory_all(parent)
+		if err := os.rename(old_root, root); err != nil && !os.exists(root) {
+			fmt.eprintln("mimail session migration:", err)
+		}
+	}
 }
 
 session_latest :: proc() -> (info: Session_Info, found: bool, err: string) {

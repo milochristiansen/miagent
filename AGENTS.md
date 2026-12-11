@@ -211,7 +211,7 @@ mimail/           MiMail mail frontend (M1 shell) + planning handoff
   notify/         package `notify`: notify-send bridge + quiet-hours policy
   config/         package `mailconfig`: config.json + accounts.json load/save
   agent/          package `agent`: code-mode prompt, program extraction, sandbox run, audit
-    session.odin  CLI-compatible JSONL sessions + gui-sessions.json under <config>/sessions/mimail
+    session.odin  CLI-compatible JSONL sessions + gui-sessions.json under <config>/mimail/sessions
   clef/           package `clef`: Cloudflare Clef decision-model client
   triage/         package `triage`: deterministic facts + Cloudflare Clef classifier
   brief/          package `brief`: deterministic daily brief + optional model prose

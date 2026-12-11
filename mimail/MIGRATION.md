@@ -111,7 +111,7 @@ Do this with the MiAgent build green after each step:
   - existing `.env` remains the source for shared model settings.
 - Mail-specific config moves under `~/.config/miagent/mimail/`:
   - `config.json`, `accounts.json`, `rules/`, `policy.md`.
-- State stays separate: `~/.local/share/mimail/` for DB/raw/blobs; MiAgent
+- State stays separate: `$MIAGENT_CONFIG_DIR/mimail/` for DB/raw/blobs/sessions; MiAgent
   sessions/state are untouched.
 - No shared DB, sessions, transcripts, or live agent state.
 

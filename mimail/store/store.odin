@@ -290,7 +290,7 @@ store_message_id_by_sha :: proc(store: ^Store, account_id: i64, sha: string) -> 
 	} else if rc != SQLITE_DONE {
 		return 0, db_errmsg(store.db)
 	}
-	return 0, "message not found"
+	return 0, strings.clone("message not found")
 }
 
 store_index_message :: proc(store: ^Store, id: i64, input: Message_Input) -> string {
@@ -472,7 +472,7 @@ store_first_account :: proc(store: ^Store) -> (id: i64, err: string) {
 	} else if rc != SQLITE_DONE {
 		return 0, db_errmsg(store.db)
 	}
-	return 0, "no account"
+	return 0, strings.clone("no account")
 }
 
 // store_upsert_thread finds an existing thread by normalized subject within an
@@ -839,7 +839,7 @@ store_apply_label :: proc(store: ^Store, message_id: i64, label: string) -> stri
 			return db_errmsg(store.db)
 		}
 	}
-	if label_id == 0 do return "label not found"
+	if label_id == 0 do return strings.clone("label not found")
 	stmt, err := stmt_prepare(store.db, `INSERT OR IGNORE INTO message_labels(message_id, label_id) VALUES (?, ?)`)
 	if len(err) > 0 do return err
 	defer stmt_finalize(&stmt)
