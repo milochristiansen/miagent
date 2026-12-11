@@ -2130,6 +2130,9 @@ load_agent_session :: proc(app: ^Mimail_App) {
 	turnview.view_clear_messages(&app.agent_view)
 	turnview.view_load_history(&app.agent_view, items, app.agent_session_path)
 	agent.session_items_destroy(items)
+	app.agent_view.context_tokens = 0
+	app.agent_view.context_limit = 0
+	app.agent_view.context_measured = false
 	agent_result_clear(&app.agent_result)
 	agent_sources_clear(&app.agent_sources)
 }
@@ -2236,6 +2239,9 @@ submit_agent :: proc(app: ^Mimail_App) {
 		}
 	}
 	ctx_json := agent_context_json(app)
+	app.agent_view.context_tokens = (len(prompt) + len(ctx_json)) / 4
+	app.agent_view.context_limit = 0
+	app.agent_view.context_measured = false
 	job := new(Agent_Job)
 	job.st = &app.db
 	job.account_id = app.account_id
@@ -2421,93 +2427,23 @@ draw_agent :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 	w := app.width - x
 	h := app.height
 	ui.panel(list, ui.rect(x, 0, w, h), th.bg, 0)
-	ui.text_font(list, f.ui, 24, x + 24, 18, th.fg, "Agent")
-	if len(app.agent_session_title) > 0 {
-		if ui.button(list, ui.zstr("##agent-session-title"), ui.rect(x + 108, 22, 190, 22),
-			app.agent_session_title, f.ui, 11, th.fg_faint, th.bg_panel, th.bg_hover, th.bg_active, 4, th.border_soft) {
-			app.agent_title_edit = true
-			quick_buf_set(app.agent_title_buf[:], app.agent_session_title)
-		}
-	}
-	if app.agent_title_edit {
-		quick_input("##agent-title", app.agent_title_buf[:], x + 108, 52, 190)
-		if ui.button(list, ui.zstr("##agent-title-save"), ui.rect(x + 304, 52, 54, 24), "Save", f.ui, 10.5,
-			th.bg, th.accent, th.accent_hi, th.accent_hi, 4) {
-			title := quick_buf_string(app.agent_title_buf[:])
-			if info, err := agent.session_rename(app.agent_session_path, title); len(err) > 0 {
-				delete(app.agent_note)
-				app.agent_note = err
-			} else {
-				delete(app.agent_session_path)
-				delete(app.agent_session_title)
-				app.agent_session_path = info.path
-				app.agent_session_title = info.name
-				app.agent_title_edit = false
-			}
-		}
-		if ui.button(list, ui.zstr("##agent-title-cancel"), ui.rect(x + 364, 52, 60, 24), "Close", f.ui, 10.5,
-			th.fg_dim, th.bg_panel, th.bg_hover, th.bg_active, 4, th.border_soft) {
-			app.agent_title_edit = false
-		}
-	}
-	if ui.button(list, ui.zstr("##agent-sessions"), ui.rect(x + w - 354, 18, 108, 26), "Sessions", f.ui, 11,
-		th.fg, th.bg_raised, th.bg_hover, th.bg_active, 5, th.border_soft) {
-		load_agent_sessions(app)
-		app.session_picker_open = !app.session_picker_open
-	}
-	if ui.button(list, ui.zstr("##agent-new-session"), ui.rect(x + w - 240, 18, 108, 26), "New session", f.ui, 11,
-		th.fg, th.bg_raised, th.bg_hover, th.bg_active, 5, th.border_soft) {
-		new_agent_session(app)
-	}
-	if ui.button(list, ui.zstr("##agent-export"), ui.rect(x + w - 124, 18, 100, 26), "Export", f.ui, 11,
-		th.fg, th.bg_raised, th.bg_hover, th.bg_active, 5, th.border_soft) {
-		export_agent_session(app)
-	}
-	if app.agent_running {
-		elapsed := max(glfw.GetTime() - app.agent_started_at, 0)
-		ui.text_font(list, f.ui, 11, x + w - 620, 25, th.yellow,
-			fmt.tprintf("Agent is thinking… %.1fs", elapsed))
-		if ui.button(list, ui.zstr("##agent-cancel"), ui.rect(x + w - 466, 18, 100, 26), "Cancel", f.ui, 11,
-			th.fg, th.bg_raised, th.bg_hover, th.bg_active, 5, th.border_soft) {
-			if job := app.agent_job; job != nil {
-				sync.mutex_lock(&job.mutex)
-				job.discard = true
-				sync.mutex_unlock(&job.mutex)
-			}
-			delete(app.agent_note)
-			app.agent_note = strings.clone("Cancelling after the current model call…")
-		}
-	} else {
-		if ui.button(list, ui.zstr("##agent-pause"), ui.rect(x + w - 466, 18, 100, 26),
-			app.agent_paused ? "Resume" : "Pause", f.ui, 11,
-			app.agent_paused ? th.yellow : th.fg_dim, th.bg_raised, th.bg_hover, th.bg_active, 5, th.border_soft) {
-			app.agent_paused = !app.agent_paused
-			delete(app.agent_note)
-			app.agent_note = strings.clone(app.agent_paused ? "Agent paused." : "")
-		}
-	}
-	if len(app.agent_note) > 0 {
-		ui.text_font(list, f.ui, 10.5, x + 24, 66, th.fg_dim, app.agent_note)
-	} else if app.agent_token_budget > 0 {
-		budget := app.agent_token_budget
-		used := app.agent_tokens_used
-		ui.text_font(list, f.ui, 10.5, x + 24, 66, used >= budget ? th.red : th.fg_faint,
-			fmt.tprintf("tokens %s / %s", turnview.format_count(int(used)), turnview.format_count(int(budget))))
-	}
-
-	draw_session_picker(app, list)
-
 	ctx_w := f32(300)
-	ctx_rect := ui.rect(x + 16, 80, ctx_w, h - 170)
-	ui.panel(list, ctx_rect, th.bg_panel, 8, th.border_soft, 1)
-	ui.text_font(list, f.ui, TINY_PX, ctx_rect.x + 14, ctx_rect.y + 12, th.fg_faint, "CONTEXT")
+	chat_x := x + 16
+	chat_w := app.width - ctx_w - chat_x - 16
+	header_bottom := f32(100)
+
+	// Full-height context sidebar on the right.
+	ctx_rect := ui.rect(app.width - ctx_w, 0, ctx_w, h)
+	ui.panel(list, ctx_rect, th.bg_panel, 0)
+	ui.vrule(list, ctx_rect.x, 0, h, th.border_soft)
+	ui.text_font(list, f.ui, TINY_PX, ctx_rect.x + 14, 12, th.fg_faint, "CONTEXT")
 	if app.agent_context_enabled && app.selected >= 0 && app.selected < len(app.messages) {
-		if ui.button(list, ui.zstr("##agent-drop-context"), ui.rect(ctx_rect.x + ctx_rect.w - 32, ctx_rect.y + 8, 22, 20), "x", f.ui, 10,
+		if ui.button(list, ui.zstr("##agent-drop-context"), ui.rect(ctx_rect.x + ctx_rect.w - 32, 8, 22, 20), "x", f.ui, 10,
 			th.red, th.bg_raised, th.bg_hover, th.bg_active, 4, th.border_soft) {
 			app.agent_context_enabled = false
 		}
 	}
-	cy := ctx_rect.y + 34
+	cy := f32(42)
 	if app.agent_context_enabled && app.selected >= 0 && app.selected < len(app.messages) {
 		msg := &app.messages[app.selected]
 		ui.text_font(list, f.ui, 13, ctx_rect.x + 14, cy, th.fg, msg.sender)
@@ -2518,9 +2454,8 @@ draw_agent :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 			fmt.tprintf("%s · %s", msg.priority, msg.time))
 		if msg.thread_id > 0 {
 			cy += 22
-			label := "Thread"
 			if ui.button(list, ui.zstr("##agent-thread-context"), ui.rect(ctx_rect.x + 14, cy, 150, 22),
-				label, f.ui, 10.5, app.agent_thread_context_enabled ? th.accent : th.fg_faint,
+				"Thread", f.ui, 10.5, app.agent_thread_context_enabled ? th.accent : th.fg_faint,
 				th.bg_raised, th.bg_hover, th.bg_active, 4, th.border_soft) {
 				app.agent_thread_context_enabled = !app.agent_thread_context_enabled
 			}
@@ -2528,8 +2463,96 @@ draw_agent :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 	} else {
 		ui.text_font(list, f.ui, 12, ctx_rect.x + 14, cy, th.fg_dim, "No message selected")
 	}
-	chat_x := ctx_rect.x + ctx_rect.w + 16
-	chat_w := app.width - chat_x - 20
+
+	// Header: session name, session info, context size.
+	title := len(app.agent_session_title) > 0 ? app.agent_session_title : "Agent"
+	right := chat_x + chat_w
+	if ui.button(list, ui.zstr("##agent-sessions"), ui.rect(right - 338, 18, 108, 26), "Sessions", f.ui, 11,
+		th.fg, th.bg_raised, th.bg_hover, th.bg_active, 5, th.border_soft) {
+		load_agent_sessions(app)
+		app.session_picker_open = !app.session_picker_open
+	}
+	if ui.button(list, ui.zstr("##agent-new-session"), ui.rect(right - 224, 18, 108, 26), "New session", f.ui, 11,
+		th.fg, th.bg_raised, th.bg_hover, th.bg_active, 5, th.border_soft) {
+		new_agent_session(app)
+	}
+	if ui.button(list, ui.zstr("##agent-export"), ui.rect(right - 108, 18, 100, 26), "Export", f.ui, 11,
+		th.fg, th.bg_raised, th.bg_hover, th.bg_active, 5, th.border_soft) {
+		export_agent_session(app)
+	}
+	if app.agent_running {
+		elapsed := max(glfw.GetTime() - app.agent_started_at, 0)
+		ui.text_font(list, f.ui, 11, right - 610, 25, th.yellow,
+			fmt.tprintf("Agent is thinking… %.1fs", elapsed))
+		if ui.button(list, ui.zstr("##agent-cancel"), ui.rect(right - 450, 18, 100, 26), "Cancel", f.ui, 11,
+			th.fg, th.bg_raised, th.bg_hover, th.bg_active, 5, th.border_soft) {
+			if job := app.agent_job; job != nil {
+				sync.mutex_lock(&job.mutex)
+				job.discard = true
+				sync.mutex_unlock(&job.mutex)
+			}
+			delete(app.agent_note)
+			app.agent_note = strings.clone("Cancelling after the current model call…")
+		}
+	} else {
+		if ui.button(list, ui.zstr("##agent-pause"), ui.rect(right - 450, 18, 100, 26),
+			app.agent_paused ? "Resume" : "Pause", f.ui, 11,
+			app.agent_paused ? th.yellow : th.fg_dim, th.bg_raised, th.bg_hover, th.bg_active, 5, th.border_soft) {
+			app.agent_paused = !app.agent_paused
+			delete(app.agent_note)
+			app.agent_note = strings.clone(app.agent_paused ? "Paused" : "")
+		}
+	}
+
+	title_w := max(chat_w - 470, 220)
+	title_rect := ui.rect(chat_x, 10, title_w, 28)
+	if ui.hit(ui.zstr("##agent-title-hit"), title_rect) {
+		app.agent_title_edit = true
+		quick_buf_set(app.agent_title_buf[:], title)
+	}
+	ui.text_elided(list, f.ui, 19.5, chat_x, 14, title_w, th.fg, title)
+	if app.agent_title_edit {
+		quick_input("##agent-title", app.agent_title_buf[:], chat_x, 44, 240)
+		if ui.button(list, ui.zstr("##agent-title-save"), ui.rect(chat_x + 250, 44, 54, 24), "Save", f.ui, 10.5,
+			th.bg, th.accent, th.accent_hi, th.accent_hi, 4) {
+			title_text := quick_buf_string(app.agent_title_buf[:])
+			if info, err := agent.session_rename(app.agent_session_path, title_text); len(err) > 0 {
+				delete(app.agent_note)
+				app.agent_note = err
+			} else {
+				delete(app.agent_session_path)
+				delete(app.agent_session_title)
+				app.agent_session_path = info.path
+				app.agent_session_title = info.name
+				app.agent_title_edit = false
+			}
+		}
+		if ui.button(list, ui.zstr("##agent-title-cancel"), ui.rect(chat_x + 310, 44, 60, 24), "Close", f.ui, 10.5,
+			th.fg_dim, th.bg_panel, th.bg_hover, th.bg_active, 4, th.border_soft) {
+			app.agent_title_edit = false
+		}
+	} else {
+		session_name := len(app.agent_session_path) > 0 ? os.base(app.agent_session_path) : "No session"
+		info := fmt.tprintf("%d items  ·  %d tools", app.agent_view.message_count, app.agent_view.tool_count)
+		if title != session_name do info = fmt.tprintf("%s  ·  %s", session_name, info)
+		ui.text_elided(list, f.ui, 12.0, chat_x, 42, chat_w - 24, th.fg_faint, info)
+		ctx_text := "context  n/a"
+		if app.agent_view.context_limit > 0 {
+			ctx_text = fmt.tprintf("context  %s / %s tokens",
+				turnview.format_count(app.agent_view.context_tokens),
+				turnview.format_count(app.agent_view.context_limit))
+		} else if app.agent_view.context_tokens > 0 {
+			ctx_text = fmt.tprintf("context  ~%s tokens", turnview.format_count(app.agent_view.context_tokens))
+		}
+		ui.text_elided(list, f.ui, 11.5, chat_x, 62, chat_w - 24, th.fg_faint, ctx_text)
+	}
+	if len(app.agent_note) > 0 {
+		ui.text_elided(list, f.ui, 10.5, chat_x, 80, chat_w - 24, th.fg_dim, app.agent_note)
+	}
+	ui.rule(list, chat_x, chat_x + chat_w, header_bottom, th.border_soft)
+
+	draw_session_picker(app, list)
+
 	composer_h := f32(118)
 	composer_y := h - composer_h - 16
 	result_h := len(app.agent_result.kind) > 0 ? f32(82) : 0
@@ -2541,8 +2564,8 @@ draw_agent :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 	if sources_h > 0 do clip_bottom = min(clip_bottom, sources_y - 8)
 	if len(app.agent_result.kind) > 0 do clip_bottom = min(clip_bottom, result_card_y - 8)
 	if app.agent_draft_id > 0 do clip_bottom = min(clip_bottom, draft_card_y - 8)
-	ui.mi_clip_push(list, chat_x, 74, chat_x + chat_w, clip_bottom)
-	y := f32(80)
+	ui.mi_clip_push(list, chat_x, header_bottom + 8, chat_x + chat_w, clip_bottom)
+	y := header_bottom + 8
 	render_ctx := turnview.Render_Context{
 		fonts = app.f,
 		th = app.th,
