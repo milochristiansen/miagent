@@ -2557,6 +2557,9 @@ draw_agent :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 		ui.mi_set_cursor_screen(origin.x, y)
 		ui.igDummy(ui.ivec2(1, 1))
 		if app.agent_view.follow do ui.igSetScrollHereY(1.0)
+		if !app.agent_view.follow && ui.igGetScrollY() >= ui.igGetScrollMaxY() - 1.0 {
+			app.agent_view.follow = true
+		}
 		app.agent_view.last_scroll_y = ui.igGetScrollY()
 		ui.igEndChild()
 	}

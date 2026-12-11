@@ -196,7 +196,7 @@ run_mail_program :: proc(h: ^harness.Harness, user_data: rawptr, call_id, argume
 	error_text := ""
 	if vm.err != code_runtime.Run_Error.None {
 		error_text = fmt.aprintf("runtime error: %v", vm.err)
-	} else if !result_ok(result_json) {
+	} else if explicit_program_failure(result_json) {
 		error_text = result_error(result_json)
 	}
 	defer delete(error_text)
@@ -271,6 +271,17 @@ run_mail_program :: proc(h: ^harness.Harness, user_data: rawptr, call_id, argume
 	state.host_calls += len(host.calls)
 	sync.mutex_unlock(&state.mutex)
 	return res
+}
+
+explicit_program_failure :: proc(body: string) -> bool {
+	value, err := json.parse_string(body)
+	if err != nil do return false
+	defer json.destroy_value(value)
+	root, ok := value.(json.Object)
+	if !ok do return false
+	if _, has_error := root["error"]; has_error do return true
+	if ok_value, has_ok := root["ok"].(json.Boolean); has_ok && !bool(ok_value) do return true
+	return false
 }
 
 json_value_or_null :: proc(body: string) -> json.Value {
