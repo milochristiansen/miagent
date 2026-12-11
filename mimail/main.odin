@@ -2530,7 +2530,7 @@ draw_agent :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 	}
 	chat_x := ctx_rect.x + ctx_rect.w + 16
 	chat_w := app.width - chat_x - 20
-	composer_h := f32(92)
+	composer_h := f32(118)
 	composer_y := h - composer_h - 16
 	result_h := len(app.agent_result.kind) > 0 ? f32(82) : 0
 	sources_h := len(app.agent_sources) > 0 ? f32(30) : 0
@@ -2575,26 +2575,39 @@ draw_agent :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 		}
 	}
 
-	ui.panel(list, ui.rect(chat_x, composer_y, chat_w, composer_h), th.bg_panel, 7, th.border_soft, 1)
+	composer_rect := ui.rect(chat_x, composer_y, chat_w, composer_h)
+	ui.panel(list, composer_rect, th.bg_panel, 7, th.border_soft, 1)
 	refocus := app.agent_input_focus
 	app.agent_input_focus = false
-	submitted, _ := ui.prompt_input(list, ui.Prompt_Input_Options{
+	composer_result := ui.prompt_composer(list, ui.Prompt_Composer_Options{
 		id = "##agent-input",
 		buffer = &app.agent_input[0],
 		buffer_len = uint(len(app.agent_input)),
 		hint = "Message MiMail…",
-		rect = ui.rect(chat_x + 12, composer_y + 10, chat_w - 120, 58),
+		instruction = "Enter to send  ·  Shift+Enter for a new line  ·  Esc to stop",
+		rect = composer_rect,
 		font = f.ui,
 		font_size = 15.0,
 		theme = th,
 		refocus = refocus,
+		running = app.agent_running,
+		disabled = app.agent_paused,
+		show_attach = true,
+		attach_tooltip = "Attach files",
 	})
-	if ui.button(list, ui.zstr("##agent-run"), ui.rect(chat_x + chat_w - 100, composer_y + 31, 88, 28),
-		app.agent_running ? "Running" : (app.agent_paused ? "Paused" : "Run"), f.ui, 11.5,
-		app.agent_running || app.agent_paused ? th.fg_faint : th.bg,
-		app.agent_running ? th.bg_panel : th.accent,
-		th.bg_hover, th.bg_active, 5) || (submitted && !app.agent_running) {
-		submit_agent(app)
+	if composer_result.submitted && !app.agent_running do submit_agent(app)
+	if composer_result.stop_clicked {
+		if job := app.agent_job; job != nil {
+			sync.mutex_lock(&job.mutex)
+			job.discard = true
+			sync.mutex_unlock(&job.mutex)
+		}
+		delete(app.agent_note)
+		app.agent_note = strings.clone("Cancelling after the current model call…")
+	}
+	if composer_result.attach_clicked {
+		delete(app.agent_note)
+		app.agent_note = strings.clone("Attachments unavailable.")
 	}
 
 	if app.draft_editor_open && app.agent_draft_id > 0 {

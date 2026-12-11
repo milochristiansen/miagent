@@ -323,3 +323,6 @@ mono_px_for_theme :: ui.mono_px_for_theme
 capture_framebuffer :: ui.capture_framebuffer
 Prompt_Input_Options :: ui.Prompt_Input_Options
 prompt_input :: ui.prompt_input
+Prompt_Composer_Options :: ui.Prompt_Composer_Options
+Prompt_Composer_Result :: ui.Prompt_Composer_Result
+prompt_composer :: ui.prompt_composer

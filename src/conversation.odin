@@ -496,20 +496,26 @@ draw_conversation :: proc(app: ^App) {
 		igEnd()
 		return
 	}
-	input_r := rect(composer.x + 14, composer.y + 10 + chips_h, composer.w - 28, 52)
 	refocus := tab.composer_refocus
 	tab.composer_refocus = false
-	submitted, active := prompt_input(list, Prompt_Input_Options{
+	running := active_harness != nil && harness.harness_is_busy(active_harness)
+	composer_result := prompt_composer(list, Prompt_Composer_Options{
 		id = "##composer",
 		buffer = &tab.composer[0],
 		buffer_len = uint(len(tab.composer)),
 		hint = "Message MiAgent...",
-		rect = input_r,
+		instruction = "Enter to send  ·  Shift+Enter for a new line  ·  Esc to stop",
+		rect = composer,
 		font = app.f.ui,
 		font_size = 15.0,
 		theme = th,
 		refocus = refocus,
+		running = running,
+		show_attach = true,
+		attach_tooltip = app.attachment_picker.running ? "Choosing files..." : "Attach files",
 	})
+	submitted := composer_result.submitted
+	active := composer_result.active
 
 	submit :: proc(app: ^App) -> bool {
 		t := app_active_tab(app)
@@ -537,48 +543,13 @@ draw_conversation :: proc(app: ^App) {
 		harness.harness_cancel(active_harness)
 	}
 
-	row_y := composer.y + composer.h - 44
-	btn_h: f32 = 30
-	send_w: f32 = 58
-	send_r := rect(composer.x + composer.w - 14 - send_w, row_y - 4, send_w, btn_h)
-	has_text := tab.composer[0] != 0
-	running := active_harness != nil && harness.harness_is_busy(active_harness)
-	send_bg := has_text ? th.accent : th.bg_raised
-	send_fg := has_text ? th.bg_deep : th.fg_faint
-	if button(list, cstr("##send"), send_r, "Send", app.f.ui, 12.0, send_fg, send_bg,
-		mix(send_bg, th.fg, 0.08), mix(send_bg, th.fg, 0.16), 8) {
-		submit(app)
+	if composer_result.stop_clicked && active_harness != nil {
+		harness.harness_cancel(active_harness)
 	}
-
-	stop_r := rect(send_r.x - 38, send_r.y, 30, 30)
-	if running {
-		// Stop remains a compact button beside Send while a turn is live.
-		if button(list, cstr("##stop"), stop_r, "", app.f.ui, 12.0, th.fg, th.bg_raised,
-			mix(th.bg_raised, th.red, 0.18), mix(th.bg_raised, th.red, 0.30), 8) {
-			if active_harness != nil do harness.harness_cancel(active_harness)
-		}
-		panel(list, rect(stop_r.x + 10, stop_r.y + 10, 10, 10), th.red, 2)
-	}
-
-	attach_r := rect(composer.x + 14, row_y + 4, 30, 30)
-	attach_clicked := icon_button(list, cstr("##attachfiles"), attach_r, "", app.f.ui, 12.0, th.fg_faint, th.bg_hover, 6)
-	attach_hovered := mi_hit_hovered()
-	glyph_paperclip(list, attach_r.x + 15, attach_r.y + 15, 5.2, attach_hovered ? th.fg : th.fg_faint)
-	if attach_hovered {
-		mi_io_set_mouse_cursor(i32(CURSOR_HAND))
-		tooltip(app.attachment_picker.running ? "Choosing files..." : "Attach files")
-	}
-	if attach_clicked && !app.attachment_picker.running {
+	if composer_result.attach_clicked && !app.attachment_picker.running {
 		if !attachment_picker_start(app, FILES_PICKER_TITLE) {
 			view_add_error(&tab.view, "could not open the system file chooser")
 		}
-	}
-
-	hint := "Enter to send  ·  Shift+Enter for a new line  ·  Esc to stop"
-	hint_w, _ := measure(app.f.ui, 11.0, hint)
-	right_limit := running ? stop_r.x : send_r.x
-	if composer.x + 52 + hint_w < right_limit - 12 {
-		text_font(list, app.f.ui, 11.0, composer.x + 52, row_y + 7, th.fg_faint, hint)
 	}
 
 	draw_view_strip(app, tab, r)
