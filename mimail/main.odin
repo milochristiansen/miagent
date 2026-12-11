@@ -1397,8 +1397,15 @@ draw_message_list :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 	}
 	ui.mi_set_cursor_screen(search.x + 27, search.y + 7)
 	ui.igSetNextItemWidth(search.w - 48)
+	// The painted panel is the search field; make the ImGui frame transparent
+	// so the input does not render a second layered rectangle inside it.
+	ui.igPushStyleColor_Vec4(ui.COL_FRAME_BG, ui.ImVec4{0, 0, 0, 0})
+	ui.igPushStyleColor_Vec4(ui.COL_FRAME_BG_HOVERED, ui.ImVec4{0, 0, 0, 0})
+	ui.igPushStyleColor_Vec4(ui.COL_FRAME_BG_ACTIVE, ui.ImVec4{0, 0, 0, 0})
+	ui.igPushStyleColor_Vec4(ui.COL_BORDER, ui.ImVec4{0, 0, 0, 0})
 	changed := ui.igInputText(ui.zstr("##mail-search"), &app.search_buf[0], uint(len(app.search_buf)),
 		ui.ImGuiInputTextFlags(0), nil, nil)
+	ui.igPopStyleColor(4)
 	if len(quick_buf_string(app.search_buf[:])) == 0 {
 		ui.text_font(list, f.ui, 12.5, search.x + 28, search.y + 8, th.fg_faint, "Search mail")
 	}
@@ -2528,17 +2535,6 @@ draw_agent :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 	} else {
 		ui.text_font(list, f.ui, 12, ctx_rect.x + 14, cy, th.fg_dim, "No message selected")
 	}
-	cy = ctx_rect.y + 150
-	ui.text_font(list, f.ui, TINY_PX, ctx_rect.x + 14, cy, th.fg_faint, "CAN DO")
-	cy += 18
-	ui.text_wrapped(list, f.ui, 10.5, ctx_rect.x + 14, cy, ctx_rect.w - 28, th.fg_dim,
-		"search · read · run code · draft · label · archive · snooze · write & test rules")
-	cy += 70
-	ui.text_font(list, f.ui, TINY_PX, ctx_rect.x + 14, cy, th.fg_faint, "CANNOT")
-	cy += 18
-	ui.text_wrapped(list, f.ui, 10.5, ctx_rect.x + 14, cy, ctx_rect.w - 28, th.red,
-		"send mail · permanently delete · host shell · fetch URLs · file I/O")
-
 	chat_x := ctx_rect.x + ctx_rect.w + 16
 	chat_w := app.width - chat_x - 20
 	composer_h := f32(92)
