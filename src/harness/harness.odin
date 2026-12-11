@@ -71,12 +71,14 @@ event_destroy :: proc(ev: ^Event) {
 // path (including spaces) without going through slash-command word splitting.
 Work_Item :: struct {
 	prompt:      string,
+	ctx:         string,
 	archive:     string,
 	attachments: []string,
 }
 
 work_item_destroy :: proc(w: ^Work_Item) {
 	delete(w.prompt)
+	delete(w.ctx)
 	delete(w.archive)
 	for path in w.attachments do delete(path)
 	delete(w.attachments)
@@ -155,6 +157,13 @@ Harness :: struct {
 	// while a details page can ask for a fresh snapshot at any time.
 	turn_mutex: sync.Mutex,
 	turn:       Turn_Info,
+
+	// Input for the turn currently executing on the worker. Frontend tool
+	// handlers read this to assemble their own program input; it is not part of
+	// the persistent session.
+	turn_input_mutex: sync.Mutex,
+	turn_prompt:      string,
+	turn_context:     string,
 }
 
 // --- events ----------------------------------------------------------------
@@ -242,6 +251,22 @@ h_emit_assistant_clear :: proc(h: ^Harness, text: string) {
 
 h_emit_tool_output :: proc(h: ^Harness, call_id: string, stream: Tool_Stream, text: string) {
 	h_emit(h, Event{kind = .Tool_Output, call_id = call_id, stream = stream, text = text})
+}
+
+// harness_tool_output is the public streaming seam for in-process frontend
+// tools. It must be called from the harness worker thread (i.e. from a
+// Tool_Handler).
+harness_tool_output :: proc(h: ^Harness, call_id: string, stream: Tool_Stream, text: string) {
+	h_emit_tool_output(h, call_id, stream, text)
+}
+
+// harness_turn_input returns owned copies of the user prompt and frontend
+// context for the turn currently executing. Frontend tool handlers use this to
+// build their program input without parsing the event stream.
+harness_turn_input :: proc(h: ^Harness) -> (prompt, ctx: string) {
+	sync.mutex_lock(&h.turn_input_mutex)
+	defer sync.mutex_unlock(&h.turn_input_mutex)
+	return strings.clone(h.turn_prompt), strings.clone(h.turn_context)
 }
 
 h_emit_context :: proc(h: ^Harness) {
@@ -357,29 +382,38 @@ h_discover_tools :: proc(h: ^Harness, c: ^Config, cancel: ^i32) -> (tools: []Too
 // the provided slice.
 merge_internal_tools :: proc(provided: []Tool) -> []Tool {
 	out := make([dynamic]Tool, 0, len(provided) + 2)
-	names := make(map[string]bool, len(provided) + 2)
 	for i in 0 ..< len(provided) {
 		t := &provided[i]
-		if names[t.name] {
+		duplicate := false
+		for existing in out {
+			if existing.name == t.name {
+				duplicate = true
+				break
+			}
+		}
+		if duplicate {
 			tool_destroy(t)
 			continue
 		}
-		names[t.name] = true
 		append(&out, t^)
 	}
 	builtins := internal_tools()
 	for &t in builtins {
-		if names[t.name] {
+		duplicate := false
+		for existing in out {
+			if existing.name == t.name {
+				duplicate = true
+				break
+			}
+		}
+		if duplicate {
 			tool_destroy(&t)
 			continue
 		}
-		names[t.name] = true
 		append(&out, t)
 	}
 	delete(builtins)
 	delete(provided)
-	for name in names do delete(name)
-	delete(names)
 	return out[:]
 }
 
@@ -480,6 +514,10 @@ harness_destroy :: proc(h: ^Harness) {
 	session_destroy(&h.session)
 	config_destroy(&h.config)
 	delete(h.startup_notes)
+	sync.mutex_lock(&h.turn_input_mutex)
+	delete(h.turn_prompt)
+	delete(h.turn_context)
+	sync.mutex_unlock(&h.turn_input_mutex)
 	delete(h.options.instructions)
 	h.options = {}
 	turn_info_destroy(&h.turn)
@@ -491,13 +529,26 @@ harness_reset_live :: proc(h: ^Harness) {
 }
 
 harness_submit :: proc(h: ^Harness, prompt: string) -> bool {
-	return harness_submit_files(h, prompt, nil)
+	return harness_submit_context_files(h, prompt, "", nil)
+}
+
+// harness_submit_context queues a prompt with frontend-supplied context. The
+// context is appended to the system instructions for this turn only; it is not
+// persisted as a user message or replayed on later turns.
+harness_submit_context :: proc(h: ^Harness, prompt, ctx: string) -> bool {
+	return harness_submit_context_files(h, prompt, ctx, nil)
 }
 
 // harness_submit_files queues a prompt together with local file paths. The
 // paths are read on the worker and attached directly after the prompt in the
 // user message. The caller may free its path strings after this returns.
 harness_submit_files :: proc(h: ^Harness, prompt: string, files: []string) -> bool {
+	return harness_submit_context_files(h, prompt, "", files)
+}
+
+// harness_submit_context_files is the common submission path for frontends
+// that need both per-turn context and attachments.
+harness_submit_context_files :: proc(h: ^Harness, prompt, ctx: string, files: []string) -> bool {
 	trimmed := strings.trim_space(prompt)
 	if len(trimmed) == 0 do return false
 	sync.mutex_lock(&h.work_mutex)
@@ -507,7 +558,11 @@ harness_submit_files :: proc(h: ^Harness, prompt: string, files: []string) -> bo
 	}
 	attachments := make([]string, len(files))
 	for path, i in files do attachments[i] = strings.clone(path)
-	append(&h.work, Work_Item{prompt = strings.clone(trimmed), attachments = attachments})
+	append(&h.work, Work_Item{
+		prompt = strings.clone(trimmed),
+		ctx = strings.clone(ctx),
+		attachments = attachments,
+	})
 	sync.cond_signal(&h.work_cond)
 	sync.mutex_unlock(&h.work_mutex)
 	return true
@@ -592,7 +647,7 @@ worker_loop :: proc(h: ^Harness) {
 		if len(item.archive) > 0 {
 			h_run_archive_load(h, item.archive)
 		} else {
-			h_run_prompt(h, item.prompt, item.attachments)
+			h_run_prompt(h, item.prompt, item.attachments, item.ctx)
 		}
 		work_item_destroy(&item)
 
@@ -793,10 +848,44 @@ h_run_archive_load :: proc(h: ^Harness, target: string) {
 	h_emit(h, Event{kind = .Action_End})
 }
 
-h_run_prompt :: proc(h: ^Harness, prompt: string, files: []string = nil) {
+h_run_prompt :: proc(h: ^Harness, prompt: string, files: []string = nil, ctx: string = "") {
 	command := strings.has_prefix(prompt, "/")
 	if len(h.config.project_dir) > 0 do h_reload_runtime(h, !command)
 	harness_reset_live(h)
+
+	// Per-turn context is part of the system instructions, not the user
+	// message. Restore the base prompt before returning so it is not replayed
+	// on the next turn (and so a reload resets cleanly).
+	sync.mutex_lock(&h.turn_input_mutex)
+	delete(h.turn_prompt)
+	delete(h.turn_context)
+	h.turn_prompt = strings.clone(prompt)
+	h.turn_context = strings.clone(ctx)
+	sync.mutex_unlock(&h.turn_input_mutex)
+	defer {
+		sync.mutex_lock(&h.turn_input_mutex)
+		delete(h.turn_prompt)
+		delete(h.turn_context)
+		h.turn_prompt = ""
+		h.turn_context = ""
+		sync.mutex_unlock(&h.turn_input_mutex)
+	}
+
+	base_instructions := ""
+	context_applied := false
+	if !command && len(ctx) > 0 && len(h.config.instructions) > 0 {
+		sync.mutex_lock(&h.runtime_mutex)
+		base_instructions = h.config.instructions
+		h.config.instructions = fmt.aprintf("%s\n\nCurrent request context:\n%s", base_instructions, ctx)
+		sync.mutex_unlock(&h.runtime_mutex)
+		context_applied = true
+	}
+	defer if context_applied {
+		sync.mutex_lock(&h.runtime_mutex)
+		delete(h.config.instructions)
+		h.config.instructions = base_instructions
+		sync.mutex_unlock(&h.runtime_mutex)
+	}
 	if h_cancelled(h) {
 		// Cancellation during config/tool discovery must not append a user
 		// item or start a model request.

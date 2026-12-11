@@ -11,6 +11,7 @@ import "core:strconv"
 import "core:strings"
 import "harness"
 import shared_sessions "../shared/sessions"
+import ui "../shared/ui"
 
 SESSION_TAB_BAR_H   :: f32(38)
 SESSION_NAMES_FILE  :: "gui-sessions.json"
@@ -581,11 +582,12 @@ draw_session_tabs :: proc(app: ^App, p: ^Project, r: Rect) {
 	gap: f32 = 6
 	avail := r.w - 44
 	plus_w: f32 = 26
+	picker_w: f32 = 26
 
 	n := len(p.tabs)
 	tab_w: f32 = 120
 	if n > 0 {
-		tab_w = (avail - plus_w - gap * f32(n + 1)) / f32(n)
+		tab_w = (avail - plus_w - picker_w - gap * f32(n + 2)) / f32(n)
 		tab_w = clamp(tab_w, 54, 210)
 	}
 
@@ -643,4 +645,52 @@ draw_session_tabs :: proc(app: ^App, p: ^Project, r: Rect) {
 	glyph_plus(list, add_r.x + plus_w * 0.5, add_r.y + h * 0.5, 4.5, th.fg_dim, 1.4)
 	if add_hovered do tooltip("New session")
 	if add_clicked do app_add_session_tab(app, p)
+
+	picker_r := rect(add_r.x + plus_w + gap, y, picker_w, h)
+	picker_clicked := hit(cstr("##sessionspicker"), picker_r)
+	picker_hovered := mi_hit_hovered()
+	if picker_hovered do panel(list, picker_r, th.bg_hover, 7)
+	text_font(list, app.f.ui, 15, picker_r.x + 8, picker_r.y + 2,
+		picker_hovered ? th.fg : th.fg_dim, "...")
+	if picker_hovered do tooltip("All sessions")
+	if picker_clicked do app.session_picker_open = true
+}
+
+// draw_session_picker_overlay is the shared explicit-selection path used by
+// both frontends. MiAgent also keeps its tab strip for fast switching.
+draw_session_picker_overlay :: proc(app: ^App, p: ^Project, r: Rect) {
+	if !app.session_picker_open || p == nil do return
+	project_init_tabs(p)
+	items := make([]ui.Session_Picker_Item, len(p.tabs))
+	defer delete(items)
+	for t, i in p.tabs {
+		items[i] = ui.Session_Picker_Item{
+			path = t.session_path,
+			name = t.session_path,
+			title = t.name,
+			busy = t.harness_ready && harness.harness_is_busy(&t.harness),
+		}
+	}
+	card_w := min(f32(420), r.w - 32)
+	card_h := min(f32(80 + len(items) * 54), app.height - 120)
+	card := rect(r.x + 16, SESSION_TAB_BAR_H + 8, card_w, card_h)
+	active_path := ""
+	if p.active_tab >= 0 && p.active_tab < len(p.tabs) do active_path = p.tabs[p.active_tab].session_path
+	result := ui.session_picker_draw(igGetWindowDrawList(), ui.Session_Picker_Options{
+		id = "miagent-sessions",
+		rect = card,
+		items = items,
+		selected_path = active_path,
+		title = "Agent sessions",
+		fonts = app.f,
+		theme = app.th,
+	})
+	if result.closed {
+		app.session_picker_open = false
+		return
+	}
+	if result.selected >= 0 {
+		app_select_tab(app, p, result.selected)
+		app.session_picker_open = false
+	}
 }

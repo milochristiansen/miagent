@@ -23,6 +23,19 @@ MIMAIL_DATA_DIR=/tmp/mimail-data MIMAIL_MAILDIR=/path/to/Maildir \
 magick /tmp/mimail.ppm /tmp/mimail.png
 ```
 
+Wait for an in-flight agent turn to finish before capturing:
+
+```sh
+MIMAIL_SCREENSHOT_WAIT_IDLE=1 MIMAIL_AGENT_PROMPT='summarize the inbox' \
+  MIMAIL_SCREENSHOT=/tmp/mimail.ppm ./build/mimail
+```
+
+Open MiAgent with the shared session picker visible:
+
+```sh
+MIAGENT_SESSIONS=1 MIAGENT_SCREENSHOT=/tmp/miagent.ppm ./build/miagent-desktop
+```
+
 Open MiMail with the priority "Why?" card expanded (dev aid):
 
 ```sh
@@ -134,7 +147,7 @@ src/
     attachment_store.odin  per-session content-addressed attachment blobs
     attachment_policy.odin  attachment/output migration, retention, cache-aware pruning, /shake helpers
     provider.odin Responses API request/SSE/reconstruction, /models, prompt/tool attachments
-    tools.odin    TGI tool discovery/execution, prompt + tool attachment collection, nuggets
+    tools.odin    TGI/internal/frontend tool dispatch, prompt + tool attachment collection, nuggets
     http.c        libcurl streaming + buffered GET shim
     archive.odin  tar.gz session archives, naming, and atomic file operations
     session_commands.odin  /new, /close, /sessions, /load, /compact, /shake, /desc
@@ -174,6 +187,7 @@ shared/
   ui/             package `ui`: theme, terminal palette, draw helpers, ImGui bindings, fonts
     theme_config.odin  built-in palette/font + theme.json overrides
     theme.odin      derived UI palette + ImGui style
+    session_picker.odin shared explicit session-selection list for both apps
     ui.odin         draw-list helpers
     util.odin       Rect/color/UTF-8/OSC-7 helpers
     imgui.odin      cimgui bindings
@@ -184,7 +198,7 @@ shared/
     system.odin     open-URI/path + stb_image/libcurl shims
   turnview/       package `turnview`: shared transcript state + event application
     turnview.odin  message model, harness event application, history loading, polling
-    render.odin    shared transcript renderer (full MiAgent + compact MiMail styles)
+    render.odin    shared transcript renderer used by both apps
     turnview_test.odin  event-stream and history-envelope tests
   markdown/       package `markdown`: Markdown renderer and image cache
     markdown.odin  paragraphs, headings, code, lists, tables, links, images
@@ -196,7 +210,7 @@ code-runtime/     in-process psychoscript runtime shared with MiMail
   odin/ps_runtime.odin  package `code_runtime`: foreign imports + safe run wrapper
   tests/          runtime tests (promoted from the validated spike)
 mimail/           MiMail mail frontend (M1 shell) + planning handoff
-  main.odin       three-pane inbox/ui shell over shared ui + markdown
+  main.odin       three-pane inbox/ui shell over shared ui + markdown; agent turns use shared harness
   sqlite.c        minimal SQLite C shim (Odin has no stdlib binding)
   archive.c       zstd compression + flock shim for the archive
   store/          package `store`: schema, SQLite, mail rows, FTS, agent events/undo, notifications, model usage
@@ -211,7 +225,8 @@ mimail/           MiMail mail frontend (M1 shell) + planning handoff
   quickrule/      package `quickrule`: JSON condition/action vocabulary -> psychoscript
   notify/         package `notify`: notify-send bridge + quiet-hours policy
   config/         package `mailconfig`: config.json + accounts.json load/save
-  agent/          package `agent`: code-mode prompt, program extraction, sandbox run, audit
+  agent/          package `agent`: mail frontend tool adapter + prompt + result helpers
+    tool.odin     `run_mail_program` frontend tool; runs psychoscript on the harness worker
     session.odin  CLI-compatible JSONL sessions + gui-sessions.json under <config>/mimail/sessions
   clef/           package `clef`: Cloudflare Clef decision-model client
   triage/         package `triage`: deterministic facts + Cloudflare Clef classifier

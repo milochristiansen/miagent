@@ -83,6 +83,7 @@ main :: proc() {
 
 	app := App{}
 	app_init(&app, win_state.fonts, th, &gui, gui_note)
+	if len(os.get_env("MIAGENT_SESSIONS", context.temp_allocator)) > 0 do app.session_picker_open = true
 	defer app_destroy(&app)
 
 	shot := os.get_env("MIAGENT_SCREENSHOT", context.allocator)

@@ -5,6 +5,7 @@ package main
 
 import "core:encoding/json"
 import "core:fmt"
+import "core:math"
 import "core:os"
 import "core:sync"
 import "core:thread"
@@ -24,6 +25,7 @@ import quickrule "./quickrule"
 import store "./store"
 import triage "./triage"
 import turnview "../shared/turnview"
+import harness "../src/harness"
 
 WIN_W :: i32(1440)
 WIN_H :: i32(900)
@@ -350,7 +352,9 @@ Mimail_App :: struct {
 	agent_started_at: f64,
 	agent_token_budget: i64,
 	agent_tokens_used: i64,
-	agent_job: ^Agent_Job,
+	agent_harness: harness.Harness,
+	agent_harness_ready: bool,
+	agent_tool_state: agent.Mail_Tool_State,
 	agent_draft_id: i64,
 	draft_editor_open: bool,
 	draft_subject: string,
@@ -422,43 +426,82 @@ proofread_worker :: proc(job: ^Proofread_Job) {
 	sync.mutex_unlock(&job.mutex)
 }
 
-Agent_Job :: struct {
-	thread:     ^thread.Thread,
-	mutex:      sync.Mutex,
-	done:       bool,
-	discard:    bool,
-	turn:       agent.Turn,
-	err:        string,
-	st:         ^store.Store,
-	account_id: i64,
-	session_path: string,
-	project_dir: string,
-	prompt:     string,
-	context_json: string,
-}
-
-agent_worker :: proc(job: ^Agent_Job) {
-	turn, err := agent.run_turn_in_path(job.st, job.account_id, job.session_path,
-		job.project_dir, job.prompt, job.context_json)
-	sync.mutex_lock(&job.mutex)
-	job.turn = turn
-	job.err = err
-	job.done = true
-	sync.mutex_unlock(&job.mutex)
-}
-
-agent_job_destroy :: proc(job: ^Agent_Job, destroy_turn: bool) {
-	if job.thread != nil {
-		thread.join(job.thread)
-		thread.destroy(job.thread)
+// The shared harness owns turn execution. MiMail only supplies its tool
+// adapter, prompt, per-turn context, and session path.
+agent_harness_start :: proc(app: ^Mimail_App) -> bool {
+	if app.agent_harness_ready {
+		harness.harness_destroy(&app.agent_harness)
+		app.agent_harness_ready = false
 	}
-	delete(job.project_dir)
-	delete(job.session_path)
-	delete(job.prompt)
-	delete(job.context_json)
-	if destroy_turn do agent.turn_destroy(&job.turn)
-	if len(job.err) > 0 do delete(job.err)
-	free(job)
+	if len(app.agent_session_path) == 0 do return false
+	agent.mail_tool_state_set_store(&app.agent_tool_state, &app.db, app.account_id)
+	instructions := agent.mail_system_prompt()
+	defer delete(instructions)
+	err := harness.harness_init_project_session_options(
+		&app.agent_harness,
+		app.data_dir,
+		app.agent_session_path,
+		harness.Harness_Options{
+			tool_discovery = .Provided,
+			tool_provider = agent.mail_tool_provider,
+			tool_user_data = &app.agent_tool_state,
+			instructions = instructions,
+		},
+	)
+	if len(err) > 0 {
+		harness.harness_destroy(&app.agent_harness)
+		delete(app.agent_note)
+		app.agent_note = err
+		return false
+	}
+	app.agent_harness_ready = true
+	agent.mail_tool_state_clear(&app.agent_tool_state)
+	load_agent_session(app)
+	return true
+}
+
+agent_harness_stop :: proc(app: ^Mimail_App) {
+	if app.agent_harness_ready {
+		harness.harness_destroy(&app.agent_harness)
+		app.agent_harness_ready = false
+	}
+	app.agent_running = false
+}
+
+cancel_agent :: proc(app: ^Mimail_App) {
+	if app.agent_harness_ready do harness.harness_cancel(&app.agent_harness)
+	delete(app.agent_note)
+	app.agent_note = strings.clone("Cancelling after the current model call…")
+}
+
+finish_agent_turn :: proc(app: ^Mimail_App) {
+	if !app.agent_harness_ready do return
+	snap := agent.mail_tool_state_snapshot(&app.agent_tool_state)
+	defer agent.mail_tool_snapshot_destroy(&snap)
+	if snap.has_result {
+		app.agent_draft_id = extract_draft_id(snap.result_json)
+		if app.agent_draft_id > 0 do load_agent_draft(app)
+		agent_result_clear(&app.agent_result)
+		app.agent_result = extract_agent_result(snap.host_calls_json)
+		agent_sources_clear(&app.agent_sources)
+		app.agent_sources = extract_agent_sources(snap.host_calls_json)
+		if len(snap.error) > 0 {
+			// The shared transcript already contains the tool's stderr. Keep the
+			// note for callers that surface a final status outside the turn.
+			delete(app.agent_note)
+			app.agent_note = strings.clone(snap.error)
+		}
+	}
+	h := harness.harness_snapshot(&app.agent_harness)
+	defer harness.harness_snapshot_destroy(&h)
+	if h.last_turn.got_usage {
+		app.agent_tokens_used += i64(h.last_turn.turn_usage.total_tokens)
+	}
+	if app.agent_token_budget > 0 && app.agent_tokens_used >= app.agent_token_budget {
+		delete(app.agent_note)
+		app.agent_note = strings.clone("Token budget exhausted.")
+	}
+	load_messages(app)
 }
 
 agent_budget_from_env :: proc() -> i64 {
@@ -630,77 +673,27 @@ poll_proofread :: proc(app: ^Mimail_App) {
 }
 
 poll_agent :: proc(app: ^Mimail_App) {
-	job := app.agent_job
-	if job == nil do return
-	done := false
-	sync.mutex_lock(&job.mutex)
-	done = job.done
-	sync.mutex_unlock(&job.mutex)
-	if !done do return
-
-	turn := job.turn
-	err := job.err
-	discard := job.discard
-	job.turn = {}
-	job.err = ""
-	app.agent_job = nil
-	app.agent_running = false
-	agent_job_destroy(job, false)
-
-	if discard {
-		agent.turn_destroy(&turn)
-		delete(err)
-		turnview.view_add_note(&app.agent_view, "Agent turn cancelled.")
-		return
+	if !app.agent_harness_ready do return
+	result := turnview.conversation_poll(&app.agent_view, &app.agent_harness)
+	if result.events {
+		ctx := harness.harness_context(&app.agent_harness)
+		app.agent_view.context_tokens = ctx.tokens
+		app.agent_view.context_limit = ctx.limit
+		app.agent_view.context_measured = ctx.measured
 	}
-	if len(err) > 0 {
-		turnview.view_add_error(&app.agent_view, err)
-		delete(err)
-	} else {
-		if len(turn.explanation) > 0 {
-			turnview.view_append(&app.agent_view, turnview.View_Message{
-				kind = .Assistant, text = turn.explanation, name = "MiMail",
-			})
-		}
-		if len(turn.program) > 0 {
-			turnview.view_append(&app.agent_view, turnview.View_Message{
-				kind = .Tool, name = "psychoscript", args = turn.program,
-				stdout = turn.host_calls_json,
-				status = len(turn.error) > 0 ? .Failed : .Ok,
-				code = turn.host_calls,
-			})
-		}
-		if len(turn.error) > 0 {
-			turnview.view_add_error(&app.agent_view, turn.error)
-		} else {
-			turnview.view_add_note(&app.agent_view, fmt.tprintf("Ran %d host call%s.",
-				turn.host_calls, turn.host_calls == 1 ? "" : "s"))
-			if len(turn.result_json) > 0 {
-				summary := turn.result_json
-				if len(summary) > 240 do summary = summary[:240]
-				turnview.view_add_note(&app.agent_view, fmt.tprintf("Result: %s", summary))
-				app.agent_draft_id = extract_draft_id(turn.result_json)
-				if app.agent_draft_id > 0 do load_agent_draft(app)
-			}
-		}
+	if result.turn_ended {
+		app.agent_running = false
+		finish_agent_turn(app)
+		load_rules(app)
+		load_events(app)
+		load_notifications(app)
+	} else if result.action_ended {
+		app.agent_running = false
 	}
-	app.agent_tokens_used += i64(turn.usage.total_tokens)
-	if turn.usage.total_tokens == 0 {
-		app.agent_tokens_used += i64(turn.usage.input_tokens + turn.usage.output_tokens)
+	if app.agent_harness_ready && !result.turn_ended && !result.action_ended {
+		busy := harness.harness_is_busy(&app.agent_harness)
+		if busy do app.agent_running = true
 	}
-	if app.agent_token_budget > 0 && app.agent_tokens_used >= app.agent_token_budget {
-		delete(app.agent_note)
-		app.agent_note = strings.clone("Token budget exhausted.")
-	}
-	agent_result_clear(&app.agent_result)
-	app.agent_result = extract_agent_result(turn.host_calls_json)
-	agent_sources_clear(&app.agent_sources)
-	app.agent_sources = extract_agent_sources(turn.host_calls_json)
-	agent.turn_destroy(&turn)
-	load_messages(app)
-	load_rules(app)
-	load_events(app)
-	load_notifications(app)
 }
 
 ui_message_destroy :: proc(m: ^Ui_Message) {
@@ -1003,19 +996,6 @@ generate_daily_brief :: proc(app: ^Mimail_App) {
 	body, model, err := brief.generate_and_save(&app.db, app.account_id, name, app.data_dir)
 	if len(err) > 0 {
 		delete(app.brief_note)
-		delete(app.agent_session_title)
-		delete(app.agent_session_path)
-		delete(app.agent_note)
-		delete(app.draft_subject)
-		delete(app.draft_note)
-		if job := app.agent_job; job != nil {
-			sync.mutex_lock(&job.mutex)
-			job.discard = true
-			sync.mutex_unlock(&job.mutex)
-			agent_job_destroy(job, true)
-			app.agent_job = nil
-		}
-		turnview.view_destroy(&app.agent_view)
 		app.brief_note = err
 		return
 	}
@@ -2114,52 +2094,56 @@ load_agent_draft :: proc(app: ^Mimail_App) {
 }
 
 load_agent_session :: proc(app: ^Mimail_App) {
-	if len(app.agent_session_path) == 0 do return
-	items, err := agent.session_items(app.agent_session_path)
-	if len(err) > 0 {
-		delete(app.agent_note)
-		app.agent_note = err
-		return
-	}
+	if !app.agent_harness_ready do return
+	items := harness.harness_history(&app.agent_harness)
 	turnview.view_clear_messages(&app.agent_view)
 	turnview.view_load_history(&app.agent_view, items, app.agent_session_path)
-	agent.session_items_destroy(items)
-	app.agent_view.context_tokens = 0
-	app.agent_view.context_limit = 0
-	app.agent_view.context_measured = false
+	harness.harness_free_items(items)
+	ctx := harness.harness_context(&app.agent_harness)
+	app.agent_view.context_tokens = ctx.tokens
+	app.agent_view.context_limit = ctx.limit
+	app.agent_view.context_measured = ctx.measured
+	app.agent_view.message_count = len(app.agent_view.messages)
+	delete(app.agent_view.session_path)
+	app.agent_view.session_path = strings.clone(app.agent_session_path)
+	delete(app.agent_view.model)
+	app.agent_view.model = harness.harness_model(&app.agent_harness)
+	app.agent_view.follow = true
 	agent_result_clear(&app.agent_result)
 	agent_sources_clear(&app.agent_sources)
 }
 
 ensure_agent_session :: proc(app: ^Mimail_App) {
-	if len(app.agent_session_path) > 0 do return
-	if latest, found, err := agent.session_latest(); len(err) > 0 {
-		delete(app.agent_note)
-		app.agent_note = err
-		return
-	} else if found {
-		delete(app.agent_session_path)
-		delete(app.agent_session_title)
-		// session_latest returns owned strings; move the path into app and let
-		// the title derive from the name sidecar or first user message.
-		app.agent_session_path = latest.path
-		app.agent_session_title = agent.session_title(latest.path)
-		delete(latest.name)
-		load_agent_session(app)
-		return
+	if app.agent_harness_ready && len(app.agent_session_path) > 0 do return
+	if len(app.agent_session_path) == 0 {
+		if latest, found, err := agent.session_latest(); len(err) > 0 {
+			delete(app.agent_note)
+			app.agent_note = err
+			return
+		} else if found {
+			delete(app.agent_session_path)
+			delete(app.agent_session_title)
+			// session_latest returns owned strings; move the path into app and let
+			// the title derive from the name sidecar or first user message.
+			app.agent_session_path = latest.path
+			app.agent_session_title = agent.session_title(latest.path)
+			delete(latest.name)
+		} else {
+			info, nerr := agent.session_new()
+			if len(nerr) > 0 {
+				delete(app.agent_note)
+				app.agent_note = nerr
+				return
+			}
+			app.agent_session_path = info.path
+			app.agent_session_title = info.name
+		}
 	}
-	info, nerr := agent.session_new()
-	if len(nerr) > 0 {
-		delete(app.agent_note)
-		app.agent_note = nerr
-		return
-	}
-	app.agent_session_path = info.path
-	app.agent_session_title = info.name
-	turnview.view_clear_messages(&app.agent_view)
+	_ = agent_harness_start(app)
 }
 
 new_agent_session :: proc(app: ^Mimail_App) {
+	agent_harness_stop(app)
 	turnview.view_clear_messages(&app.agent_view)
 	agent_result_clear(&app.agent_result)
 	agent_sources_clear(&app.agent_sources)
@@ -2238,12 +2222,17 @@ submit_agent :: proc(app: ^Mimail_App) {
 		return
 	}
 	ensure_agent_session(app)
+	if !app.agent_harness_ready {
+		if len(app.agent_note) == 0 {
+			app.agent_note = strings.clone("Agent session is not ready.")
+		}
+		return
+	}
 	agent_result_clear(&app.agent_result)
 	agent_sources_clear(&app.agent_sources)
 	app.agent_draft_id = 0
 	delete(app.draft_subject)
 	app.draft_subject = ""
-	turnview.view_add_user(&app.agent_view, prompt)
 	if len(app.agent_session_title) == 0 || strings.has_prefix(app.agent_session_title, "session-") {
 		title := strings.trim_space(prompt)
 		if len(title) > 56 do title = title[:56]
@@ -2256,24 +2245,16 @@ submit_agent :: proc(app: ^Mimail_App) {
 			}
 		}
 	}
+	agent.mail_tool_state_set_store(&app.agent_tool_state, &app.db, app.account_id)
+	agent.mail_tool_state_clear(&app.agent_tool_state)
 	ctx_json := agent_context_json(app)
-	app.agent_view.context_tokens = (len(prompt) + len(ctx_json)) / 4
-	app.agent_view.context_limit = 0
-	app.agent_view.context_measured = false
-	job := new(Agent_Job)
-	job.st = &app.db
-	job.account_id = app.account_id
-	job.session_path = strings.clone(app.agent_session_path)
-	job.project_dir = strings.clone(app.data_dir)
-	job.prompt = strings.clone(prompt)
-	job.context_json = ctx_json
-	job.thread = thread.create_and_start_with_poly_data(job, agent_worker)
-	if job.thread == nil {
-		delete(job.project_dir); delete(job.session_path); delete(job.prompt); delete(job.context_json); free(job)
-		turnview.view_add_error(&app.agent_view, "Could not start agent worker")
+	defer delete(ctx_json)
+	if !harness.harness_submit_context(&app.agent_harness, prompt, ctx_json) {
+		delete(app.agent_note)
+		app.agent_note = strings.clone("Could not queue the agent turn.")
 		return
 	}
-	app.agent_job = job
+	app.agent_view.follow = true
 	app.agent_running = true
 	app.agent_started_at = glfw.GetTime()
 	app.agent_input = {}
@@ -2292,46 +2273,49 @@ load_agent_sessions :: proc(app: ^Mimail_App) {
 
 draw_session_picker :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 	if !app.session_picker_open do return
-	th := app.th
-	f := app.f
 	x := RAIL_W
 	w := app.width - x
 	card_h := min(f32(80 + len(app.session_choices) * 54), app.height - 170)
 	card := ui.rect(x + 16, 80, min(f32(420), w - 32), card_h)
-	ui.panel(list, card, th.bg_raised, 8, th.border, 1)
-	ui.text_font(list, f.ui, 13, card.x + 14, card.y + 12, th.fg, "Agent sessions")
-	if ui.button(list, ui.zstr("##sessions-close"), ui.rect(card.x + card.w - 30, card.y + 8, 22, 20), "x", f.ui, 10,
-		th.fg_faint, th.bg_panel, th.bg_hover, th.bg_active, 4, th.border_soft) {
+	items := make([]ui.Session_Picker_Item, len(app.session_choices))
+	defer {
+		for item in items do delete(item.title)
+		delete(items)
+	}
+	for row, i in app.session_choices {
+		items[i] = ui.Session_Picker_Item{
+			path = row.path,
+			name = row.name,
+			title = agent.session_title(row.path),
+			busy = app.agent_running && row.path == app.agent_session_path,
+		}
+	}
+	result := ui.session_picker_draw(list, ui.Session_Picker_Options{
+		id = "mimail-sessions",
+		rect = card,
+		items = items,
+		selected_path = app.agent_session_path,
+		title = "Agent sessions",
+		fonts = app.f,
+		theme = app.th,
+	})
+	if result.closed {
 		app.session_picker_open = false
 		return
 	}
-	cy := card.y + 40
-	selected_path := ""
-	for row, i in app.session_choices {
-		if cy + 50 > card.y + card.h - 6 do break
-		item := ui.rect(card.x + 10, cy - 2, card.w - 20, 48)
-		if app.agent_session_path == row.path {
-			ui.panel(list, item, th.bg_hover, 5)
-		} else if ui.mi_hit_hovered() {
-			ui.panel(list, item, th.bg_panel, 5)
-		}
-		if ui.hit(ui.zstr(fmt.tprintf("##session-%d", i)), item) {
-			selected_path = row.path
-		}
-		title := agent.session_title(row.path)
-		defer delete(title)
-		ui.text_font(list, f.ui, 12, item.x + 10, item.y + 7, th.fg, title)
-		ui.text_font(list, f.mono, 9.5, item.x + 10, item.y + 27, th.fg_faint, row.name)
-		cy += 54
-	}
-	if len(selected_path) > 0 {
+	if result.selected >= 0 && result.selected < len(app.session_choices) {
+		selected_path := app.session_choices[result.selected].path
 		title := agent.session_title(selected_path)
+		agent_harness_stop(app)
+		turnview.view_clear_messages(&app.agent_view)
 		delete(app.agent_session_path)
 		delete(app.agent_session_title)
 		app.agent_session_path = strings.clone(selected_path)
 		app.agent_session_title = title
 		app.agent_tokens_used = 0
-		load_agent_session(app)
+		agent_result_clear(&app.agent_result)
+		agent_sources_clear(&app.agent_sources)
+		_ = agent_harness_start(app)
 		app.session_picker_open = false
 	}
 }
@@ -2490,13 +2474,7 @@ draw_agent :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 			fmt.tprintf("Agent is thinking… %.1fs", elapsed))
 		if ui.button(list, ui.zstr("##agent-cancel"), ui.rect(right - 450, 18, 100, 26), "Cancel", f.ui, 11,
 			th.fg, th.bg_raised, th.bg_hover, th.bg_active, 5, th.border_soft) {
-			if job := app.agent_job; job != nil {
-				sync.mutex_lock(&job.mutex)
-				job.discard = true
-				sync.mutex_unlock(&job.mutex)
-			}
-			delete(app.agent_note)
-			app.agent_note = strings.clone("Cancelling after the current model call…")
+			cancel_agent(app)
 		}
 	}
 
@@ -2547,8 +2525,6 @@ draw_agent :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 	}
 	ui.rule(list, chat_x, chat_x + chat_w, header_bottom, th.border_soft)
 
-	draw_session_picker(app, list)
-
 	composer_h := f32(118)
 	composer_y := h - composer_h - 16
 	result_h := len(app.agent_result.kind) > 0 ? f32(82) : 0
@@ -2560,19 +2536,30 @@ draw_agent :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 	if sources_h > 0 do clip_bottom = min(clip_bottom, sources_y - 8)
 	if len(app.agent_result.kind) > 0 do clip_bottom = min(clip_bottom, result_card_y - 8)
 	if app.agent_draft_id > 0 do clip_bottom = min(clip_bottom, draft_card_y - 8)
-	ui.mi_clip_push(list, chat_x, header_bottom + 8, chat_x + chat_w, clip_bottom)
-	y := header_bottom + 8
 	render_ctx := turnview.Render_Context{
 		fonts = app.f,
 		th = app.th,
-		now = 0,
-		compact = true,
-		assistant_name = "agent",
+		now = f32(glfw.GetTime()),
+		assistant_name = "MiAgent",
 	}
-	for &msg, i in app.agent_view.messages {
-		y += turnview.draw_message(list, &msg, i, chat_x, y, chat_w, &render_ctx)
+	ui.mi_set_cursor_screen(chat_x, header_bottom + 8)
+	if ui.igBeginChild_Str(ui.zstr("##agent-transcript"), ui.ivec2(chat_w, clip_bottom - (header_bottom + 8)), 0, 0) {
+		child := ui.igGetWindowDrawList()
+		origin := ui.mi_cursor_screen()
+		scroll_y := ui.igGetScrollY()
+		if app.agent_view.last_scroll_y > 0 && math.abs(scroll_y - app.agent_view.last_scroll_y) > 1.0 {
+			app.agent_view.follow = false
+		}
+		y := origin.y
+		for &msg, i in app.agent_view.messages {
+			y += turnview.draw_message(child, &msg, i, origin.x, y, chat_w, &render_ctx)
+		}
+		ui.mi_set_cursor_screen(origin.x, y)
+		ui.igDummy(ui.ivec2(1, 1))
+		if app.agent_view.follow do ui.igSetScrollHereY(1.0)
+		app.agent_view.last_scroll_y = ui.igGetScrollY()
+		ui.igEndChild()
 	}
-	ui.mi_clip_pop(list)
 
 	if sources_h > 0 {
 		draw_agent_sources(app, list, chat_x, sources_y, chat_w)
@@ -2615,13 +2602,7 @@ draw_agent :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 	})
 	if composer_result.submitted && !app.agent_running do submit_agent(app)
 	if composer_result.stop_clicked {
-		if job := app.agent_job; job != nil {
-			sync.mutex_lock(&job.mutex)
-			job.discard = true
-			sync.mutex_unlock(&job.mutex)
-		}
-		delete(app.agent_note)
-		app.agent_note = strings.clone("Cancelling after the current model call…")
+		cancel_agent(app)
 	}
 	if composer_result.attach_clicked {
 		delete(app.agent_note)
@@ -2689,6 +2670,8 @@ draw_agent :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 			app.draft_suggestion_open = false
 		}
 	}
+
+	draw_session_picker(app, list)
 }
 
 draw_settings :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
@@ -3105,6 +3088,8 @@ main :: proc() {
 		if len(app.account_choices) > 0 do store.account_rows_destroy(app.account_choices)
 		agent_result_clear(&app.agent_result)
 		agent_sources_clear(&app.agent_sources)
+		agent_harness_stop(&app)
+		agent.mail_tool_state_destroy(&app.agent_tool_state)
 		if app.proofread_job != nil do proofread_job_destroy(app.proofread_job)
 		delete(app.draft_suggestion)
 		delete(app.agent_rule_id)
@@ -3114,10 +3099,15 @@ main :: proc() {
 		delete(app.brief_body)
 		delete(app.brief_model)
 		delete(app.brief_note)
+		delete(app.agent_note)
+		delete(app.agent_session_path)
+		delete(app.agent_session_title)
+		delete(app.draft_note)
 		if app.store_ready do store.store_close(&app.db)
 	}
 
 	shot := os.get_env("MIMAIL_SCREENSHOT", context.allocator)
+	shot_wait_idle := len(os.get_env("MIMAIL_SCREENSHOT_WAIT_IDLE", context.temp_allocator)) > 0
 	frames := 0
 	for !glfw.WindowShouldClose(win) {
 		glfw.PollEvents()
@@ -3133,7 +3123,7 @@ main :: proc() {
 		free_all(context.temp_allocator)
 
 		frames += 1
-		if len(shot) > 0 && frames >= 3 {
+		if len(shot) > 0 && frames >= 3 && (!shot_wait_idle || !app.agent_running) {
 			ui.capture_framebuffer(fw, fh, shot)
 			break
 		}

@@ -15,7 +15,15 @@ Tool_Kind :: enum {
 	TGI,
 	Recall_Attachment,
 	Recall_Output,
+	// Frontend tools run in-process through a callback instead of spawning a
+	// TGI child. MiMail uses this for its psychoscript mail host.
+	Frontend,
 }
+
+// Tool_Handler runs a frontend tool on the harness worker thread. The handler
+// owns the returned Tool_Result strings and may emit streaming output through
+// harness_tool_output while it runs.
+Tool_Handler :: proc(h: ^Harness, user_data: rawptr, call_id, arguments: string) -> Tool_Result
 
 Tool :: struct {
 	name:        string,
@@ -23,6 +31,10 @@ Tool :: struct {
 	description: string,
 	parameters:  json.Value,
 	kind:        Tool_Kind,
+	// Frontend-only callback and its opaque user data. The provider owns
+	// handler_data for the lifetime of the returned tool catalog.
+	handler:      Tool_Handler,
+	handler_data: rawptr,
 }
 
 RECALL_ATTACHMENT_TOOL :: "recall_attachment"
@@ -667,6 +679,13 @@ run_tool :: proc(h: ^Harness, config: ^Config, tool: ^Tool, call_id, arguments: 
 		res.err = "not executed: interrupted"
 		return res
 	}
+	if tool.kind == .Frontend {
+		if tool.handler == nil {
+			res.err = "frontend tool has no handler"
+			return res
+		}
+		return tool.handler(h, tool.handler_data, call_id, arguments)
+	}
 	if tool.kind != .TGI do return run_internal_tool(h, config, tool, call_id, arguments)
 
 	store := attachment_store_init(config.session_path)
@@ -849,6 +868,9 @@ run_internal_tool :: proc(h: ^Harness, config: ^Config, tool: ^Tool, call_id, ar
 	switch tool.kind {
 	case .TGI:
 		res.err = "internal tool dispatch received a TGI tool"
+		return res
+	case .Frontend:
+		res.err = "internal tool dispatch received a frontend tool"
 		return res
 	case .Recall_Attachment:
 		blob := jstr(jget(args, "blob"))

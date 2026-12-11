@@ -74,32 +74,6 @@ session_items :: proc(path: string) -> ([]harness.StoredItem, string) {
 	return harness.harness_read_session_items(path)
 }
 
-session_append_turn :: proc(path, prompt: string, turn: Turn) -> string {
-	if len(path) == 0 do return ""
-	items := make([dynamic]harness.StoredItem, 0, 4)
-	defer delete(items)
-	append(&items, harness.StoredItem{role = "user", content = prompt})
-	if len(turn.explanation) > 0 {
-		append(&items, harness.StoredItem{role = "assistant", content = turn.explanation})
-	}
-	append(&items, harness.StoredItem{
-		role = "function_call",
-		name = "psychoscript",
-		call_id = turn.run_id,
-		arguments = turn.program,
-	})
-	append(&items, harness.StoredItem{
-		role = "function_call_output",
-		call_id = turn.run_id,
-		output = turn.result_json,
-	})
-	usages: []harness.Usage
-	if turn.usage.total_tokens > 0 || turn.usage.input_tokens > 0 || turn.usage.output_tokens > 0 {
-		usages = []harness.Usage{turn.usage}
-	}
-	return harness.append_session(path, items[:], usages)
-}
-
 session_export_markdown :: proc(path, title: string) -> (body, err: string) {
 	items, ierr := session_items(path)
 	if len(ierr) > 0 do return "", ierr

@@ -1,6 +1,6 @@
-// Shared agent-transcript renderer. MiAgent uses the full style (selection,
-// collapsible reasoning/tool cards, status animation); MiMail uses the compact
-// style for its narrower agent pane. Message semantics stay identical.
+// Shared agent-transcript renderer used by MiAgent and MiMail. Both frontends
+// render the same turn structure; app-specific sidebars and result cards live
+// outside this renderer.
 package turnview
 
 import "core:fmt"
@@ -13,7 +13,6 @@ Render_Context :: struct {
 	fonts:          ui.Fonts,
 	th:             ui.Theme,
 	now:            f32,
-	compact:        bool,
 	active:         bool,
 	sel:            ^ui.Sel_State,
 	links:          ^[dynamic]markdown.Md_Link_Rect,
@@ -28,8 +27,6 @@ draw_message :: proc(
 	x, y, w: f32,
 	ctx: ^Render_Context,
 ) -> f32 {
-	if ctx.compact do return draw_message_compact(list, m, x, y, w, ctx)
-
 	th := ctx.th
 	rec_local: ui.Sel_Recorder
 	rec: ^ui.Sel_Recorder
@@ -171,71 +168,6 @@ draw_message :: proc(
 			markdown.draw_code_wrapped(list, ctx.fonts.mono, 12.0, x + 14, cy + 6, w - 24, m.stderr, ui.mix(th.fg, th.red, 0.25), rec)
 		}
 		return card.h + 16
-	}
-	return 0
-}
-
-// draw_message_compact is MiMail's narrower transcript: left-aligned user
-// cards, no selection, and tool calls shown as a read-only code trace.
-draw_message_compact :: proc(
-	list: ^ui.ImDrawList,
-	m: ^View_Message,
-	x, y, w: f32,
-	ctx: ^Render_Context,
-) -> f32 {
-	th := ctx.th
-	switch m.kind {
-	case .User:
-		_, text_h := ui.measure(ctx.fonts.ui, 12.5, m.text, w - 28)
-		card_h := text_h + 20
-		ui.panel(list, ui.rect(x, y, w, card_h), th.bg_raised, 6, th.border_soft, 1)
-		ui.text_wrapped(list, ctx.fonts.ui, 12.5, x + 14, y + 10, w - 28, th.fg, m.text)
-		return card_h + 8
-
-	case .Assistant:
-		name := ctx.assistant_name
-		if len(name) == 0 do name = len(m.name) > 0 ? m.name : "agent"
-		ui.text_font(list, ctx.fonts.ui, 11, x + 4, y, th.accent, name)
-		body_h := markdown.draw_markdown(list, ctx.fonts.ui, ctx.fonts.mono, 13.5, x + 4, y + 16, w - 20, th, m.text, th.fg, nil, ctx.links, ctx.images)
-		return 16 + body_h + 14
-
-	case .Tool:
-		start_y := y
-		head := ui.rect(x, y, w, 24)
-		ui.panel(list, head, th.bg_panel, 5, th.border_soft, 1)
-		label := len(m.name) > 0 ? m.name : "host call"
-		ui.text_font(list, ctx.fonts.mono, 10.5, head.x + 10, head.y + 6, th.fg_dim,
-			fmt.tprintf("CODE · %s", label))
-		cy := y + 24
-		lines := strings.split(m.args, "\n")
-		defer delete(lines)
-		code_h := min(f32(len(lines) * 15 + 12), 200)
-		ui.panel(list, ui.rect(x, cy, w, code_h), th.bg_deep, 5, th.border_soft, 1)
-		ly := cy + 6
-		for line, i in lines {
-			if i >= 12 do break
-			ui.text_font(list, ctx.fonts.mono, 10.5, x + 10, ly, th.fg_dim, line)
-			ly += 15
-		}
-		cy += code_h + 8
-		if len(m.stdout) > 0 {
-			ui.text_font(list, ctx.fonts.mono, 9.5, x + 6, cy, th.fg_faint, "host-call trace recorded")
-			cy += 16
-		}
-		return cy - start_y + 8
-
-	case .Error:
-		card_h := ui.text_wrapped(list, ctx.fonts.ui, 11.5, x + 12, y + 8, w - 24, th.red, m.text) + 16
-		ui.panel(list, ui.rect(x, y, w, card_h), ui.alpha(th.red, 0.10), 6, ui.alpha(th.red, 0.35), 1)
-		return card_h + 8
-
-	case .Note:
-		ui.text_font(list, ctx.fonts.ui, 10.5, x + 4, y, th.fg_faint, m.text)
-		return 18
-
-	case .Reasoning:
-		ui.text_font(list, ctx.fonts.ui, 10.5, x + 4, y, th.fg_faint, "reasoning hidden")
-		return 16
 	}
 	return 0
 }

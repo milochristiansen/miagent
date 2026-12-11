@@ -111,6 +111,10 @@ App :: struct {
 	splitter_was_down:  bool,
 
 	shortcut_fired: bool,
+
+	// Shared session chooser overlay. The tab bar remains the fast path, but
+	// both apps use the same list component for explicit session selection.
+	session_picker_open: bool,
 }
 
 app_init :: proc(app: ^App, f: Fonts, th: Theme, gui: ^Gui_Config, extra_note: string = "") {

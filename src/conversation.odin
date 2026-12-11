@@ -553,5 +553,6 @@ draw_conversation :: proc(app: ^App) {
 	}
 
 	draw_view_strip(app, tab, r)
+	draw_session_picker_overlay(app, project, r)
 	igEnd()
 }

@@ -1,15 +1,11 @@
 package agent
 
+import "core:encoding/json"
 import "core:fmt"
 import "core:strings"
-import "core:os"
 import "core:testing"
 import harness "../../src/harness"
 import store "../store"
-
-Fake :: struct {
-	reply: string,
-}
 
 fake_complete :: proc(project_dir, model, system, prompt: string, max_tokens: int, user_data: rawptr) -> (string, string, harness.Usage) {
 	_ = project_dir
@@ -17,8 +13,8 @@ fake_complete :: proc(project_dir, model, system, prompt: string, max_tokens: in
 	_ = system
 	_ = prompt
 	_ = max_tokens
-	f := cast(^Fake)user_data
-	return strings.clone(f.reply), "", harness.Usage{}
+	f := cast(^string)user_data
+	return strings.clone(f^), "", harness.Usage{}
 }
 
 fixture :: proc(t: ^testing.T) -> (store.Store, i64, i64, i64, bool) {
@@ -47,25 +43,30 @@ fixture :: proc(t: ^testing.T) -> (store.Store, i64, i64, i64, bool) {
 }
 
 @(test)
-test_agent_code_mode_loop :: proc(t: ^testing.T) {
-	st, account, thread, message, ok := fixture(t)
+test_mail_tool_runs_program :: proc(t: ^testing.T) {
+	st, account, _, message, ok := fixture(t)
 	if !ok do return
 	defer store.store_close(&st)
-	ctx := strings.concatenate({`{"message_id":"`, fmt.tprintf("%d", message), `","thread_id":"`, fmt.tprintf("%d", thread), `"}`})
-	defer delete(ctx)
-	f := Fake{reply = "I'll search, read the thread, label it, and draft a reply.\n```js\nconst found = await mail.search(\"contract\");\nconst m = await mail.getMessage(found[0].id);\nawait mail.label(m.id, [\"seen\"]);\nconst d = await mail.draftReply(m.thread_id, { body: \"Ack\" });\nreturn { draftId: d.id, subject: m.subject };\n```"}
-	turn, err := run_turn(&st, account, ".", "Read this thread, label it, and draft a reply", ctx, fake_complete, &f)
-	defer turn_destroy(&turn)
-	if !testing.expectf(t, len(err) == 0, "run_turn: %s", err) do return
-	testing.expect_value(t, turn.error, "")
-	testing.expect(t, strings.contains(turn.explanation, "draft a reply"))
-	testing.expect(t, strings.contains(turn.program, "mail.getThread") == false)
-	testing.expect(t, strings.contains(turn.program, "mail.search"))
-	testing.expect(t, strings.contains(turn.program, "mail.getMessage"))
-	testing.expect_value(t, turn.host_calls, 4)
-	testing.expect(t, strings.contains(turn.result_json, `"draftId"`))
-	testing.expect(t, len(turn.undo_token) > 0)
-
+	state := Mail_Tool_State{}
+	mail_tool_state_set_store(&state, &st, account)
+	defer mail_tool_state_destroy(&state)
+	h: harness.Harness
+	args := `{"program":"const found = await mail.search(\"contract\"); await mail.label(found[0].id, [\"seen\"]); return { ok: true, count: found.length, id: found[0].id };"}`
+	res := run_mail_program(&h, &state, "call-1", args)
+	defer {
+		delete(res.raw_output)
+		delete(res.stdout)
+		delete(res.stderr)
+		for &ev in h.events do harness.event_destroy(&ev)
+		delete(h.events)
+	}
+	if !testing.expectf(t, res.code == 0, "tool failed: %s %s", res.stderr, res.raw_output) do return
+	snap := mail_tool_state_snapshot(&state)
+	defer mail_tool_snapshot_destroy(&snap)
+	testing.expect(t, snap.has_result)
+	testing.expect(t, snap.host_calls >= 2)
+	testing.expect(t, strings.contains(snap.result_json, `"ok":true`))
+	testing.expect(t, strings.contains(snap.result_json, fmt.tprintf(`"id":%d`, message)))
 	labelled, _ := store.store_message_has_label(&st, message, "seen")
 	testing.expect(t, labelled)
 
@@ -74,131 +75,79 @@ test_agent_code_mode_loop :: proc(t: ^testing.T) {
 	testing.expect_value(t, eerr, "")
 	if testing.expect_value(t, len(events), 1) {
 		testing.expect_value(t, events[0].kind, "code_run")
-		testing.expect(t, strings.contains(events[0].source, "mail.getMessage"))
-		testing.expect(t, len(events[0].undo_token) > 0)
 		testing.expect(t, strings.contains(events[0].host_calls_json, "mail.search"))
+		testing.expect(t, len(events[0].undo_token) > 0)
 	}
 }
 
 @(test)
-test_agent_rejects_send_and_missing_fence :: proc(t: ^testing.T) {
+test_mail_tool_rejects_missing_program :: proc(t: ^testing.T) {
 	st, account, _, _, ok := fixture(t)
 	if !ok do return
 	defer store.store_close(&st)
-	ctx := "{}"
-	f := Fake{reply = "trying\n```js\nawait mail.send({ to: \"x@y.z\" });\nawait mail.delete(1);\nreturn null;\n```"}
-	turn, err := run_turn(&st, account, ".", "send it", ctx, fake_complete, &f)
-	defer turn_destroy(&turn)
-	testing.expect_value(t, err, "")
-	testing.expect(t, len(turn.error) > 0)
-	testing.expect_value(t, turn.host_calls, 0)
-
-	bad := Fake{reply = "no code here"}
-	turn2, err2 := run_turn(&st, account, ".", "do something", ctx, fake_complete, &bad)
-	defer turn_destroy(&turn2)
-	testing.expect_value(t, err2, "")
-	testing.expect(t, strings.contains(turn2.error, "code fence"))
+	state := Mail_Tool_State{}
+	mail_tool_state_set_store(&state, &st, account)
+	defer mail_tool_state_destroy(&state)
+	h: harness.Harness
+	res := run_mail_program(&h, &state, "call-2", `{}`)
+	testing.expect(t, len(res.err) > 0)
 }
 
 @(test)
-test_agent_meta_actions_save_test_and_enable_rule :: proc(t: ^testing.T) {
-	st, account, _, _, ok := fixture(t)
-	if !ok do return
-	defer store.store_close(&st)
-	ctx := "{}"
-	f := Fake{reply = "I'll save, test, and enable a rule.\n```js\nconst r = await mail.saveProgram(\"Agent rule\", \"const m = input; return null;\", \"ingest\");\nconst test = await mail.runRuleTests(r.id, 5);\nawait mail.enableRule(r.id);\nconst policy = await mail.saveModelPolicy(\"GitHub FYI\", \"Treat GitHub notifications as low priority.\");\nconst info = await mail.explainRule(r.id);\nreturn { ruleId: r.id, tested: test.tested, policyId: policy.id, enabled: info.enabled };\n```"}
-	turn, err := run_turn(&st, account, ".", "Save a no-op ingest rule and a model policy", ctx, fake_complete, &f)
-	defer turn_destroy(&turn)
-	if !testing.expectf(t, len(err) == 0, "run_turn: %s", err) do return
-	testing.expect_value(t, turn.error, "")
-	testing.expect_value(t, turn.host_calls, 5)
-
-	rule, found, _ := store.store_get_rule_by_id(&st, "agent-Agent-rule")
-	defer store.rule_row_destroy(&rule)
-	testing.expect(t, found)
-	testing.expect(t, rule.enabled)
-	testing.expect_value(t, rule.engine, "program")
-	testing.expect_value(t, rule.author, "agent")
-
-	policy, pfound, _ := store.store_get_rule_by_id(&st, "policy-GitHub-FYI")
-	defer store.rule_row_destroy(&policy)
-	testing.expect(t, pfound)
-	testing.expect_value(t, policy.engine, "model")
-	testing.expect(t, strings.contains(policy.definition, "GitHub"))
-}
-
-@(test)
-test_agent_session_export :: proc(t: ^testing.T) {
-	st, account, thread, message, ok := fixture(t)
-	if !ok do return
-	defer store.store_close(&st)
-	root := fmt.tprintf("/tmp/mimail-agent-session-%d", os.get_pid())
-	os.remove_all(root)
-	defer os.remove_all(root)
-	old, had_old := os.lookup_env("MIAGENT_CONFIG_DIR", context.temp_allocator)
+test_mail_tool_provider_shape :: proc(t: ^testing.T) {
+	state := Mail_Tool_State{}
+	tools, warnings := mail_tool_provider(nil, &state)
 	defer {
-		if had_old {
-			_ = os.set_env("MIAGENT_CONFIG_DIR", old)
-		} else {
-			os.unset_env("MIAGENT_CONFIG_DIR")
+		for &tool in tools {
+			delete(tool.name)
+			delete(tool.description)
+			json.destroy_value(tool.parameters)
 		}
+		delete(tools)
 	}
-	_ = os.set_env("MIAGENT_CONFIG_DIR", root)
-	session, serr := session_new()
-	testing.expect_value(t, serr, "")
-	defer delete(session.path)
-	defer delete(session.name)
-	testing.expect_value(t, session_set_name(session.path, "Named session"), "")
-	latest, latest_found, latest_err := session_latest()
-	defer {
-		delete(latest.path)
-		delete(latest.name)
+	testing.expect_value(t, warnings, "")
+	if testing.expect_value(t, len(tools), 1) {
+		testing.expect_value(t, tools[0].name, MAIL_PROGRAM_TOOL)
+		testing.expect_value(t, tools[0].kind, harness.Tool_Kind.Frontend)
+		testing.expect(t, tools[0].handler != nil)
 	}
-	testing.expect_value(t, latest_err, "")
-	testing.expect(t, latest_found)
-	testing.expect_value(t, latest.path, session.path)
-	title := session_title(session.path)
-	defer delete(title)
-	testing.expect_value(t, title, "Named session")
-	names_path := session_names_path()
-	defer delete(names_path)
-	names_data, nerr := os.read_entire_file(names_path, context.allocator)
-	defer delete(names_data)
-	testing.expect_value(t, nerr, nil)
-	testing.expect(t, strings.contains(string(names_data), `"file"`))
-	testing.expect(t, strings.contains(string(names_data), os.base(session.path)))
-	testing.expect(t, strings.contains(string(names_data), `"name": "Named session"`))
-	renamed, rnerr := session_rename(session.path, "Renamed session")
-	defer delete(renamed.path)
-	defer delete(renamed.name)
-	testing.expect_value(t, rnerr, "")
-	renamed_title := session_title(session.path)
-	defer delete(renamed_title)
-	testing.expect_value(t, renamed_title, "Renamed session")
-	ctx := strings.concatenate({`{"message_id":"`, fmt.tprintf("%d", message), `","thread_id":"`, fmt.tprintf("%d", thread), `"}`})
-	defer delete(ctx)
-	f := Fake{reply = "Doing it.\n```js\nconst m = await mail.getMessage(input.context.message_id);\nawait mail.label(m.id, [\"session\"]);\nreturn { ok: true };\n```"}
-	turn, err := run_turn_in_path(&st, account, session.path, ".", "label this", ctx, fake_complete, &f)
-	defer turn_destroy(&turn)
-	testing.expect_value(t, err, "")
-	items, ierr := session_items(session.path)
-	defer harness.harness_free_items(items)
-	testing.expect_value(t, ierr, "")
-	testing.expect(t, len(items) >= 4)
-	body, eerr := session_export_markdown(session.path, "Test session")
-	defer delete(body)
-	testing.expect_value(t, eerr, "")
-	testing.expect(t, strings.contains(body, "Test session"))
-	testing.expect(t, strings.contains(body, "label this"))
-	testing.expect(t, strings.contains(body, "mail.label"))
-	testing.expect(t, strings.contains(body, "Result"))
+}
+
+@(test)
+test_result_helpers :: proc(t: ^testing.T) {
+	testing.expect(t, result_ok(`{"ok":true}`))
+	testing.expect(t, !result_ok(`{"ok":false}`))
+	msg := result_error(`{"ok":false,"error":{"message":"no"}}`)
+	defer delete(msg)
+	testing.expect_value(t, msg, "no")
+	fallback := result_error(`not json`)
+	defer delete(fallback)
+	testing.expect_value(t, fallback, "agent program failed")
 }
 
 @(test)
 test_proofread_uses_completion_and_trims :: proc(t: ^testing.T) {
-	f := Fake{reply = "  Revised body.  "}
-	text, err := proofread(".", "Subject", "Original body", fake_complete, &f)
+	reply := "  Revised body.  "
+	text, err := proofread(".", "Subject", "Original body", fake_complete, &reply)
 	defer delete(text)
 	testing.expect_value(t, err, "")
 	testing.expect_value(t, text, "Revised body.")
+}
+
+@(test)
+test_mail_tool_envelope_is_renderable :: proc(t: ^testing.T) {
+	// The shared history renderer expects TGI-shaped output so resumed
+	// sessions display the tool result without a mail-specific parser.
+	body := `{"exit_code":0,"stdout":"Ran 1 host call.\n","stderr":"","result":{"ok":true}}`
+	env: struct {
+		exit_code: int `json:"exit_code"`,
+		stdout:    string `json:"stdout"`,
+		stderr:    string `json:"stderr"`,
+	}
+	err := json.unmarshal_string(body, &env)
+	defer delete(env.stdout)
+	defer delete(env.stderr)
+	testing.expect_value(t, err, nil)
+	testing.expect_value(t, env.exit_code, 0)
+	testing.expect(t, strings.contains(env.stdout, "Ran 1 host call"))
 }

@@ -23,7 +23,7 @@ marked as an implementation choice to validate.
 | Rule creation | The agent saves/enables rules itself. There is no approval gate. Tests, versioning, audit, batch undo, and no recursive rule runs are the safety net. |
 | Rule power | Stored rules share the full mail action API: search/read/draft/label/archive/snooze/priority. They cannot send, purge, run a host shell, or change credentials. |
 | Hard rules | A hard rule may set `urgent`/`notify`; it gets tests, a warning, audit, batch undo, and an easy disable. |
-| Shared model | Shared **code**, not shared **state**. Same agent core, TurnView, code runtime. Separate mail DB, sessions, transcripts, live agent state. |
+| Shared model | Shared **code**, not shared **state**. MiMail uses the shared `Harness` worker/stream/tool loop; it supplies only the mail system prompt, `run_mail_program` frontend tool, per-turn mail context, and session path. TurnView, renderer, prompt composer, and session picker are shared. Separate mail DB, sessions, transcripts, live agent state. |
 | Shared config | Same `~/.config/miagent/` directory. Shared model provider/API key reference/model names/reasoning/theme. Mail-specific settings under `~/.config/miagent/mimail/`. |
 | Code-mode UX | Code is visible by default and collapsible. “Save as rule” is prominent; it attaches a trigger, not a capability reduction. |
 | MCP | Not used by MiMail. The agent is in-app. |
