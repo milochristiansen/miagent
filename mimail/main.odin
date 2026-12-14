@@ -348,6 +348,16 @@ Mimail_App :: struct {
 	brief_model: string,
 	brief_note:  string,
 	agent_view:  turnview.Conversation_View,
+	reader_sel: ui.Sel_State,
+	reader_for: i64,
+	reader_link_press_url: string,
+	reader_link_press_x: f32,
+	reader_link_press_y: f32,
+	reader_link_press_active: bool,
+	reader_image_press_asset: ^markdown.Image_Entry,
+	reader_image_press_x: f32,
+	reader_image_press_y: f32,
+	reader_image_press_active: bool,
 	agent_image_cache: markdown.Image_Cache,
 	agent_image_viewer: markdown.Image_Viewer,
 	agent_input: [2048]u8,
@@ -1348,6 +1358,8 @@ select_message :: proc(app: ^Mimail_App, index: int) {
 	if app.selected != index do app.why_open = false
 	if app.selected != index do app.label_menu_open = false
 	app.selected = index
+	app.reader_for = 0
+	ui.sel_clear(&app.reader_sel)
 	load_selected_attachments(app)
 	msg := &app.messages[index]
 	if msg.unread && msg.id > 0 {
@@ -2114,7 +2126,125 @@ draw_reader :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 	}
 
 	body_w := w - 64
-	_ = markdown.draw_markdown(list, f.ui, f.mono, 15.0, x + 32, body_y, body_w, th, msg.body, th.fg)
+	body_rect := ui.rect(x + 32, body_y, body_w, max(f32(40), h - 54 - 12 - body_y))
+	hover_body := ui.rect_contains(body_rect, app.mouse.x, app.mouse.y)
+	links := make([dynamic]markdown.Md_Link_Rect, 0, 32)
+	defer delete(links)
+	image_rects := make([dynamic]markdown.Md_Image_Rect, 0, 8)
+	defer delete(image_rects)
+	image_ctx := markdown.Md_Image_Context{
+		cache = &app.agent_image_cache,
+		base_dir = app.data_dir,
+		rects = &image_rects,
+	}
+	sel_interest := hover_body || app.reader_sel.dragging || ui.sel_has_selection(&app.reader_sel)
+	rec_local := ui.Sel_Recorder{items = &app.reader_sel.items, msg_index = 0}
+	rec: ^ui.Sel_Recorder = sel_interest ? &rec_local : nil
+	ui.sel_begin_frame(&app.reader_sel)
+	ui.mi_set_cursor_screen(body_rect.x, body_rect.y)
+	if ui.igBeginChild_Str(ui.zstr("##mail-body"), ui.ivec2(body_rect.w, body_rect.h), 0, 0) {
+		child := ui.igGetWindowDrawList()
+		if app.reader_for != msg.id {
+			app.reader_for = msg.id
+			ui.igSetScrollY_Float(0)
+		}
+		origin := ui.mi_cursor_screen()
+		y := origin.y
+		y += markdown.draw_markdown(child, f.ui, f.mono, 15.0, origin.x, y, body_w, th, msg.body, th.fg,
+			rec, &links, &image_ctx)
+		ui.sel_draw_highlights(child, &app.reader_sel, th)
+		ui.mi_set_cursor_screen(origin.x, y)
+		ui.igDummy(ui.ivec2(1, 1))
+		ui.igEndChild()
+	}
+
+	hovered_link := -1
+	hovered_image := -1
+	if !app.agent_image_viewer.open && hover_body {
+		for link, i in links {
+			if ui.rect_contains(link.rect, app.mouse.x, app.mouse.y) {
+				hovered_link = i
+				break
+			}
+		}
+		for image, i in image_rects {
+			if ui.rect_contains(image.rect, app.mouse.x, app.mouse.y) {
+				hovered_image = i
+				break
+			}
+		}
+	}
+
+	if !app.agent_image_viewer.open && ui.igIsMouseClicked_Bool(0, false) {
+		delete(app.reader_link_press_url)
+		app.reader_link_press_url = ""
+		app.reader_link_press_active = false
+		app.reader_image_press_asset = nil
+		app.reader_image_press_active = false
+		if hovered_image >= 0 {
+			app.reader_image_press_asset = image_rects[hovered_image].asset
+			app.reader_image_press_x = app.mouse.x
+			app.reader_image_press_y = app.mouse.y
+			app.reader_image_press_active = true
+		} else if hovered_link >= 0 {
+			app.reader_link_press_url = strings.clone(links[hovered_link].url)
+			app.reader_link_press_x = app.mouse.x
+			app.reader_link_press_y = app.mouse.y
+			app.reader_link_press_active = true
+		}
+	}
+
+	if !app.agent_image_viewer.open {
+		if app.reader_image_press_active {
+			app.reader_sel.mouse_was_down = ui.igIsMouseDown_Nil(0)
+		} else {
+			ui.sel_process_mouse(&app.reader_sel, body_rect, app.mouse)
+		}
+	}
+
+	if ui.igIsMouseReleased_Nil(0) {
+		if app.reader_link_press_active {
+			moved_x := math.abs(app.mouse.x - app.reader_link_press_x)
+			moved_y := math.abs(app.mouse.y - app.reader_link_press_y)
+			if hovered_link >= 0 && moved_x <= 4 && moved_y <= 4 &&
+			   links[hovered_link].url == app.reader_link_press_url {
+				ui.mi_open_uri(ui.zstr(links[hovered_link].url))
+			}
+			delete(app.reader_link_press_url)
+			app.reader_link_press_url = ""
+			app.reader_link_press_active = false
+		}
+		if app.reader_image_press_active {
+			moved_x := math.abs(app.mouse.x - app.reader_image_press_x)
+			moved_y := math.abs(app.mouse.y - app.reader_image_press_y)
+			if hovered_image >= 0 && moved_x <= 4 && moved_y <= 4 &&
+			   image_rects[hovered_image].asset == app.reader_image_press_asset {
+				markdown.image_viewer_open(&app.agent_image_viewer, app.reader_image_press_asset)
+			}
+			app.reader_image_press_asset = nil
+			app.reader_image_press_active = false
+		}
+	}
+
+	if hover_body && ui.sel_hovered(&app.reader_sel, app.mouse.x, app.mouse.y) {
+		ui.mi_io_set_mouse_cursor(i32(ui.CURSOR_TEXT))
+	}
+	if hovered_link >= 0 {
+		ui.mi_io_set_mouse_cursor(i32(ui.CURSOR_HAND))
+		if len(links[hovered_link].tip) > 0 do ui.tooltip(links[hovered_link].tip)
+	}
+	if hovered_image >= 0 {
+		ui.mi_io_set_mouse_cursor(i32(ui.CURSOR_HAND))
+		if len(image_rects[hovered_image].alt) > 0 do ui.tooltip(image_rects[hovered_image].alt)
+	}
+	if ui.mi_io_key_ctrl() != 0 && ui.mi_io_key_shift() == 0 && ui.mi_io_want_text_input() == 0 &&
+	   ui.igIsKeyPressed_Bool(ui.KEY_C, false) && (ui.sel_has_selection(&app.reader_sel) || hover_body) {
+		copied := ui.sel_has_selection(&app.reader_sel) ? ui.sel_copy(&app.reader_sel) : strings.clone(msg.body)
+		if len(copied) > 0 {
+			ui.mi_set_clipboard(ui.zstr(copied))
+			delete(copied)
+		}
+	}
 
 	hint := ui.rect(x + 24, h - 54, w - 48, 36)
 	ui.panel(list, hint, ui.alpha(th.bg_raised, 0.8), 6, th.border_soft, 1)
@@ -3749,6 +3879,7 @@ main :: proc() {
 	}
 
 	turnview.view_init(&app.agent_view)
+	ui.sel_init(&app.reader_sel)
 	markdown.image_cache_init(&app.agent_image_cache)
 	mail_cfg, config_note := mailconfig.load()
 	app.mail_config = mail_cfg
@@ -3951,6 +4082,8 @@ main :: proc() {
 		agent_harness_stop(&app)
 		markdown.image_viewer_close(&app.agent_image_viewer)
 		markdown.image_cache_destroy(&app.agent_image_cache)
+		ui.sel_destroy(&app.reader_sel)
+		delete(app.reader_link_press_url)
 		agent.mail_tool_state_destroy(&app.agent_tool_state)
 		mimail_file_picker_destroy(&app.file_picker)
 		for path in app.agent_attachments do delete(path)
