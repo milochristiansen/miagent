@@ -395,3 +395,29 @@ test_unified_inbox_spans_accounts :: proc(t: ^testing.T) {
 		testing.expect(t, rows[0].account_id != rows[1].account_id)
 	}
 }
+
+@(test)
+test_draft_list_status_and_delete :: proc(t: ^testing.T) {
+	s, err := store_open(":memory:")
+	if !testing.expectf(t, len(err) == 0, "store_open: %s", err) do return
+	defer store_close(&s)
+	account, _ := store_insert_account(&s, Account_Input{
+		address = "milo@example.com", display_name = "Milo", domain = "example.com",
+		color = "#81a2be", inbox_path = "/tmp/Inbox", archive_path = "/tmp/archive",
+	})
+	id, derr := store_create_draft(&s, account, 0, "Hello", "Body", "agent")
+	if !testing.expectf(t, len(derr) == 0, "create draft: %s", derr) do return
+	rows, lerr := store_list_drafts(&s)
+	defer draft_rows_destroy(&rows)
+	if !testing.expectf(t, len(lerr) == 0, "list drafts: %s", lerr) do return
+	if testing.expect_value(t, len(rows), 1) {
+		testing.expect_value(t, rows[0].id, id)
+		testing.expect_value(t, rows[0].subject, "Hello")
+	}
+	testing.expect_value(t, store_set_draft_status(&s, id, "sent"), "")
+	after, aerr := store_list_drafts(&s)
+	defer draft_rows_destroy(&after)
+	testing.expect_value(t, aerr, "")
+	testing.expect_value(t, len(after), 0)
+	testing.expect_value(t, store_delete_draft(&s, id), "")
+}

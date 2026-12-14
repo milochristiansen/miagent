@@ -2560,3 +2560,61 @@ store_set_outbox_state :: proc(store: ^Store, id: i64, status, last_error, provi
 	if rc := stmt_step(stmt); rc != SQLITE_DONE do return db_errmsg(store.db)
 	return ""
 }
+
+store_list_drafts :: proc(store: ^Store, limit: int = 100) -> (rows: []Draft_Row, err: string) {
+	stmt, prep_err := stmt_prepare(store.db, `
+		SELECT id, account_id, COALESCE(thread_id, 0), COALESCE(subject, ''),
+		       body_text, status, created_by, updated_at
+		FROM drafts WHERE status = 'draft'
+		ORDER BY updated_at DESC, id DESC LIMIT ?`)
+	if len(prep_err) > 0 do return nil, prep_err
+	defer stmt_finalize(&stmt)
+	stmt_bind_i64(stmt, 1, i64(limit))
+	out := make([dynamic]Draft_Row, 0, 16)
+	for {
+		rc := stmt_step(stmt)
+		if rc == SQLITE_DONE do break
+		if rc != SQLITE_ROW {
+			for &row in out do draft_row_destroy(&row)
+			delete(out)
+			return nil, db_errmsg(store.db)
+		}
+		append(&out, Draft_Row{
+			id = stmt_column_i64(stmt, 0),
+			account_id = stmt_column_i64(stmt, 1),
+			thread_id = stmt_column_i64(stmt, 2),
+			subject = stmt_column_text(stmt, 3),
+			body_text = stmt_column_text(stmt, 4),
+			status = stmt_column_text(stmt, 5),
+			created_by = stmt_column_text(stmt, 6),
+			updated_at = stmt_column_i64(stmt, 7),
+		})
+	}
+	return out[:], ""
+}
+
+store_set_draft_status :: proc(store: ^Store, id: i64, status: string) -> string {
+	stmt, err := stmt_prepare(store.db, `UPDATE drafts SET status = ?, updated_at = ? WHERE id = ?`)
+	if len(err) > 0 do return err
+	defer stmt_finalize(&stmt)
+	stmt_bind_text(stmt, 1, status)
+	stmt_bind_i64(stmt, 2, time_to_now())
+	stmt_bind_i64(stmt, 3, id)
+	if rc := stmt_step(stmt); rc != SQLITE_DONE do return db_errmsg(store.db)
+	return ""
+}
+
+store_delete_draft :: proc(store: ^Store, id: i64) -> string {
+	stmt, err := stmt_prepare(store.db, `DELETE FROM drafts WHERE id = ?`)
+	if len(err) > 0 do return err
+	defer stmt_finalize(&stmt)
+	stmt_bind_i64(stmt, 1, id)
+	if rc := stmt_step(stmt); rc != SQLITE_DONE do return db_errmsg(store.db)
+	return ""
+}
+
+draft_rows_destroy :: proc(rows: ^[]Draft_Row) {
+	for &row in rows^ do draft_row_destroy(&row)
+	delete(rows^)
+	rows^ = nil
+}

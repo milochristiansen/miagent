@@ -48,6 +48,7 @@ Picker_Target :: enum {
 View :: enum {
 	Daily,
 	Mail,
+	Drafts,
 	Agent,
 	Rules,
 	Activity,
@@ -62,6 +63,7 @@ Nav_Item :: struct {
 NAV := [?]Nav_Item{
 	{.Daily, "Daily"},
 	{.Mail, "Mail"},
+	{.Drafts, "Drafts"},
 	{.Agent, "Agent"},
 	{.Rules, "Rules"},
 	{.Activity, "Activity"},
@@ -348,6 +350,7 @@ Mimail_App :: struct {
 	account_address: string,
 	account_choices: []store.Account_Row,
 	account_menu_open: bool,
+	drafts:      []store.Draft_Row,
 	brief_body:  string,
 	brief_model: string,
 	brief_note:  string,
@@ -527,7 +530,9 @@ finish_agent_turn :: proc(app: ^Mimail_App) {
 	defer agent.mail_tool_snapshot_destroy(&snap)
 	if snap.has_result {
 		app.agent_draft_id = extract_draft_id(snap.result_json)
+		if app.agent_draft_id <= 0 do app.agent_draft_id = extract_draft_id_from_calls(snap.host_calls_json)
 		if app.agent_draft_id > 0 do load_agent_draft(app)
+		load_drafts(app)
 		agent_result_clear(&app.agent_result)
 		app.agent_result = extract_agent_result(snap.host_calls_json)
 		agent_sources_clear(&app.agent_sources)
@@ -770,6 +775,7 @@ load_selected_attachments :: proc(app: ^Mimail_App) {
 		store.attachment_rows_destroy(&app.selected_attachments)
 		store.identity_rows_destroy(&app.identities)
 		store.outbox_rows_destroy(&app.outbox)
+		store.draft_rows_destroy(&app.drafts)
 		for path in app.draft_attachments do delete(path)
 		delete(app.draft_attachments)
 		delete(app.outbox_note)
@@ -951,6 +957,18 @@ load_identities :: proc(app: ^Mimail_App) {
 	}
 	app.identities = rows
 	if len(rows) > 0 && app.draft_identity_id <= 0 do app.draft_identity_id = rows[0].id
+}
+
+load_drafts :: proc(app: ^Mimail_App) {
+	if !app.store_ready do return
+	rows, err := store.store_list_drafts(&app.db)
+	if len(err) > 0 {
+		delete(app.agent_note)
+		app.agent_note = err
+		return
+	}
+	store.draft_rows_destroy(&app.drafts)
+	app.drafts = rows
 }
 
 load_outbox :: proc(app: ^Mimail_App) {
@@ -1663,10 +1681,13 @@ compose_send :: proc(app: ^Mimail_App) {
 		return
 	}
 	if result.ok {
+		_ = store.store_set_draft_status(&app.db, app.agent_draft_id, "sent")
 		delete(app.draft_note)
 		app.draft_note = strings.clone("Sent.")
 		app.draft_editor_open = false
 		app.draft_outbox_id = 0
+		app.agent_draft_id = 0
+		load_drafts(app)
 		return
 	}
 	delete(app.draft_note)
@@ -1697,6 +1718,7 @@ draw_message_list :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 	case .Activity: title = "Activity"
 	case .Settings: title = "Settings"
 	case .Mail: title = "Inbox"
+	case .Drafts: title = "Drafts"
 	}
 	ui.text_font(list, f.ui, 20, x + 20, 20, th.fg, title)
 	unread := 0
@@ -2268,6 +2290,48 @@ draw_reader :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 	draw_thread_panel(app, list)
 }
 
+draw_drafts :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
+	th := app.th
+	f := app.f
+	x := RAIL_W
+	w := app.width - x
+	h := app.height
+	ui.panel(list, ui.rect(x, 0, w, h), th.bg, 0)
+	ui.text_font(list, f.ui, 24, x + 28, 20, th.fg, "Drafts")
+	ui.text_font(list, f.ui, 12, x + 28, 54, th.fg_faint,
+		fmt.tprintf("%d draft%s", len(app.drafts), len(app.drafts) == 1 ? "" : "s"))
+	if len(app.drafts) == 0 {
+		ui.text_font(list, f.ui, 14, x + 28, 110, th.fg_dim, "No drafts.")
+		return
+	}
+	y := f32(88)
+	for row, i in app.drafts {
+		if y + 84 > h - 20 do break
+		card := ui.rect(x + 24, y, min(f32(760), w - 48), 76)
+		ui.panel(list, card, i == 0 ? th.bg_raised : th.bg_panel, 7, th.border_soft, 1)
+		title := len(row.subject) > 0 ? row.subject : "(no subject)"
+		ui.text_elided(list, f.ui, 13.5, card.x + 14, card.y + 12, card.w - 210, th.fg, title)
+		snippet := strings.trim_space(row.body_text)
+		if len(snippet) > 220 do snippet = snippet[:220]
+		ui.text_elided(list, f.ui, 11.5, card.x + 14, card.y + 34, card.w - 210, th.fg_dim, snippet)
+		ui.text_font(list, f.mono, 9.5, card.x + 14, card.y + 55, th.fg_faint,
+			fmt.tprintf("%s · %s", row.created_by, format_mail_time(row.updated_at)))
+		if ui.button(list, ui.zstr(fmt.tprintf("##draft-open-%d", i)),
+			ui.rect(card.x + card.w - 152, card.y + 24, 70, 28), "Open", f.ui, 11,
+			th.fg, th.bg_panel, th.bg_hover, th.bg_active, 5, th.border_soft) {
+			open_draft(app, row.id)
+			return
+		}
+		if ui.button(list, ui.zstr(fmt.tprintf("##draft-delete-%d", i)),
+			ui.rect(card.x + card.w - 76, card.y + 24, 64, 28), "Delete", f.ui, 11,
+			th.red, th.bg_panel, th.bg_hover, th.bg_active, 5, th.border_soft) {
+			delete_draft(app, row.id)
+			return
+		}
+		y += 84
+	}
+}
+
 draw_activity :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 	th := app.th
 	f := app.f
@@ -2684,22 +2748,58 @@ agent_context_json :: proc(app: ^Mimail_App) -> string {
 	return strings.clone(string(data))
 }
 
+draft_id_from_object :: proc(root: json.Object) -> i64 {
+	if v, ok := root["draftId"]; ok {
+		#partial switch x in v {
+		case json.Integer: return i64(x)
+		case json.Float: return i64(x)
+		case json.String:
+			if n, pok := strconv.parse_i64(string(x)); pok do return n
+		}
+	}
+	if value, ok := root["value"].(json.Object); ok {
+		if id := draft_id_from_object(value); id > 0 do return id
+	}
+	status, _ := root["status"].(json.String)
+	if strings.equal_fold(string(status), "draft") {
+		#partial switch v in root["id"] {
+		case json.Integer: return i64(v)
+		case json.Float: return i64(v)
+		case json.String:
+			if n, pok := strconv.parse_i64(string(v)); pok do return n
+		}
+	}
+	return 0
+}
+
 extract_draft_id :: proc(body: string) -> i64 {
 	value, err := json.parse_string(body)
 	if err != nil do return 0
 	defer json.destroy_value(value)
 	root, ok := value.(json.Object)
 	if !ok do return 0
-	result, rok := root["value"].(json.Object)
-	if !rok do return 0
-	#partial switch v in result["draftId"] {
-	case json.Integer: return i64(v)
-	case json.String:
-		n, pok := strconv.parse_i64(string(v))
-		if pok do return n
-	case:
+	return draft_id_from_object(root)
+}
+
+extract_draft_id_from_calls :: proc(calls_json: string) -> i64 {
+	if len(calls_json) == 0 do return 0
+	value, err := json.parse_string(calls_json)
+	if err != nil do return 0
+	defer json.destroy_value(value)
+	calls, ok := value.(json.Array)
+	if !ok do return 0
+	found: i64 = 0
+	for call_value in calls {
+		call, cok := call_value.(json.Object)
+		if !cok do continue
+		name, _ := call["name"].(json.String)
+		method := string(name)
+		if method != "mail.createDraft" && method != "mail.draftReply" do continue
+		if result_val, rok := call["result"].(json.String); rok {
+			if id := extract_draft_id(string(result_val)); id > 0 do found = id
+		}
 	}
-	return 0
+	return found
 }
 
 load_agent_draft :: proc(app: ^Mimail_App) {
@@ -2710,7 +2810,13 @@ load_agent_draft :: proc(app: ^Mimail_App) {
 		app.draft_note = err
 		return
 	}
-	if !found do return
+	if !found {
+		app.agent_draft_id = 0
+		app.draft_editor_open = false
+		delete(app.agent_note)
+		app.agent_note = strings.clone("Draft no longer exists.")
+		return
+	}
 	defer store.draft_row_destroy(&row)
 	delete(app.draft_subject)
 	delete(app.draft_created_by)
@@ -2719,6 +2825,33 @@ load_agent_draft :: proc(app: ^Mimail_App) {
 	quick_buf_set(app.draft_subject_buf[:], row.subject)
 	app.draft_body = {}
 	quick_buf_set(app.draft_body[:], row.body_text)
+}
+
+open_draft :: proc(app: ^Mimail_App, id: i64) {
+	if id <= 0 do return
+	app.agent_draft_id = id
+	load_agent_draft(app)
+	if app.agent_draft_id == id {
+		load_identities(app)
+		app.draft_editor_open = true
+	}
+}
+
+delete_draft :: proc(app: ^Mimail_App, id: i64) {
+	if id <= 0 do return
+	if err := store.store_delete_draft(&app.db, id); len(err) > 0 {
+		delete(app.agent_note)
+		app.agent_note = err
+		return
+	}
+	if app.agent_draft_id == id {
+		app.agent_draft_id = 0
+		app.draft_editor_open = false
+		compose_reset(app)
+	}
+	delete(app.agent_note)
+	app.agent_note = strings.clone("Draft deleted.")
+	load_drafts(app)
 }
 
 load_agent_session :: proc(app: ^Mimail_App) {
@@ -3350,7 +3483,11 @@ draw_agent :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 			quick_buf_string(app.draft_body[:]))
 		if ui.button(list, ui.zstr("##open-draft"), ui.rect(chat_x + chat_w - 112, draft_card_y + 20, 100, 28), "Open draft", f.ui, 11,
 			th.fg, th.bg_panel, th.bg_hover, th.bg_active, 5, th.border_soft) {
-			app.draft_editor_open = true
+			open_draft(app, app.agent_draft_id)
+		}
+		if ui.button(list, ui.zstr("##delete-draft-card"), ui.rect(chat_x + chat_w - 188, draft_card_y + 20, 68, 28), "Delete", f.ui, 11,
+			th.red, th.bg_panel, th.bg_hover, th.bg_active, 5, th.border_soft) {
+			delete_draft(app, app.agent_draft_id)
 		}
 	}
 
@@ -3811,6 +3948,8 @@ mimail_frame :: proc(app: ^Mimail_App) {
 		draw_daily(app, list)
 	case .Agent:
 		draw_agent(app, list)
+	case .Drafts:
+		draw_drafts(app, list)
 	}
 	draw_notifications(app, list)
 }
@@ -3970,6 +4109,7 @@ main :: proc() {
 	}
 	switch strings.to_lower(os.get_env("MIMAIL_VIEW", context.temp_allocator)) {
 	case "daily": app.view = .Daily
+	case "drafts": app.view = .Drafts
 	case "agent": app.view = .Agent
 	case "rules": app.view = .Rules
 	case "activity": app.view = .Activity
@@ -4101,6 +4241,7 @@ main :: proc() {
 	load_accounts(&app)
 	load_messages(&app)
 	load_labels(&app)
+	load_drafts(&app)
 	ensure_agent_session(&app)
 	if prompt := os.get_env("MIMAIL_AGENT_PROMPT", context.temp_allocator); len(prompt) > 0 && app.store_ready {
 		quick_buf_set(app.agent_input[:], prompt)
@@ -4170,6 +4311,7 @@ main :: proc() {
 		store.attachment_rows_destroy(&app.selected_attachments)
 		store.identity_rows_destroy(&app.identities)
 		store.outbox_rows_destroy(&app.outbox)
+		store.draft_rows_destroy(&app.drafts)
 		for path in app.draft_attachments do delete(path)
 		delete(app.draft_attachments)
 		delete(app.outbox_note)
