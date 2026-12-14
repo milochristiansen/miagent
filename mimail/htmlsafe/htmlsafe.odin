@@ -171,7 +171,11 @@ sanitize :: proc(input: string) -> string {
 				close_at := strings.index(lower_tail, needle)
 				delete(lower_tail)
 				if close_at < 0 {
-					break
+					// Malformed mail sometimes omits the closing tag. Drop the
+					// opening tag and keep scanning; otherwise a missing </style>
+					// would erase the entire body after it.
+					i = end + 1
+					continue
 				}
 				close_abs := end + 1 + close_at
 				close_end := tag_end(input, close_abs + 1)
@@ -214,7 +218,7 @@ sanitize :: proc(input: string) -> string {
 		case "img":
 			src := attr_value(rest, "src")
 			lower_src := strings.to_lower(strings.trim_space(src))
-			is_safe_src := strings.has_prefix(lower_src, "data:image/") || strings.has_prefix(lower_src, "cid:")
+			is_safe_src := strings.has_prefix(lower_src, "data:image/")
 			delete(lower_src)
 			if is_safe_src {
 				strings.write_string(&out, ` src="`)
@@ -253,16 +257,81 @@ sanitize :: proc(input: string) -> string {
 	return strings.to_string(out)
 }
 
+has_visible_content :: proc(html: string) -> bool {
+	i := 0
+	for i < len(html) {
+		if strings.has_prefix(html[i:], "<!--") {
+			end := strings.index(html[i + 4:], "-->")
+			if end < 0 do return false
+			i += 4 + end + 3
+			continue
+		}
+		if html[i] == '<' {
+			head := html[i:min(len(html), i + 4)]
+			lower_head := strings.to_lower(head)
+			is_img := strings.has_prefix(lower_head, "<img")
+			delete(lower_head)
+			if is_img do return true
+			end := tag_end(html, i + 1)
+			if end < 0 do return false
+			i = end + 1
+			continue
+		}
+		c := html[i]
+		if c != ' ' && c != '\t' && c != '\r' && c != '\n' && c != '&' do return true
+		i += 1
+	}
+	return false
+}
+
+has_visible_text :: proc(html: string) -> bool {
+	i := 0
+	for i < len(html) {
+		if strings.has_prefix(html[i:], "<!--") {
+			end := strings.index(html[i + 4:], "-->")
+			if end < 0 do return false
+			i += 4 + end + 3
+			continue
+		}
+		if html[i] == '<' {
+			end := tag_end(html, i + 1)
+			if end < 0 do return false
+			i = end + 1
+			continue
+		}
+		c := html[i]
+		if c != ' ' && c != '\t' && c != '\r' && c != '\n' && c != '&' do return true
+		i += 1
+	}
+	return false
+}
+
+plain_text_html :: proc(text: string) -> string {
+	out := strings.builder_make()
+	start := 0
+	for i := 0; i < len(text); i += 1 {
+		if text[i] == '\n' {
+			write_escaped(&out, text[start:i])
+			strings.write_string(&out, "<br>\n")
+			start = i + 1
+		}
+	}
+	write_escaped(&out, text[start:])
+	return strings.to_string(out)
+}
+
 wrap_document :: proc(body, title: string) -> string {
-	title_buf := strings.builder_make()
-	defer delete(title_buf.buf)
-	write_escaped(&title_buf, title)
-	safe_title := strings.to_string(title_buf)
-	return fmt.aprintf(`<!doctype html>
+	out := strings.builder_make()
+	strings.write_string(&out, `<!doctype html>
 <html><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'">
 <meta name="referrer" content="no-referrer">
-<title>%s</title>
-<style>body{font:14px/1.55 system-ui,sans-serif;max-width:900px;margin:32px auto;padding:0 20px;color:#1d1f21;background:#fff}img{max-width:100%%;height:auto}pre{overflow:auto;background:#f4f5f6;padding:10px}blockquote{border-left:3px solid #bbb;margin-left:0;padding-left:12px;color:#555}</style>
-</head><body>%s</body></html>`, safe_title, body)
+<title>`)
+	write_escaped(&out, title)
+	strings.write_string(&out, `</title>
+<style>body{font:14px/1.55 system-ui,sans-serif;max-width:900px;margin:32px auto;padding:0 20px;color:#1d1f21;background:#fff}img{max-width:100%;height:auto}pre{overflow:auto;background:#f4f5f6;padding:10px}blockquote{border-left:3px solid #bbb;margin-left:0;padding-left:12px;color:#555}</style>
+</head><body>`)
+	strings.write_string(&out, body)
+	strings.write_string(&out, `</body></html>`)
+	return strings.to_string(out)
 }

@@ -1942,6 +1942,13 @@ open_message_html :: proc(app: ^Mimail_App) {
 	rewritten := rewrite_cid_images(row.body_html, atts)
 	defer delete(rewritten)
 	safe := htmlsafe.sanitize(rewritten)
+	if !htmlsafe.has_visible_text(safe) && len(strings.trim_space(row.body_text)) > 0 {
+		fallback := htmlsafe.plain_text_html(row.body_text)
+		defer delete(fallback)
+		combined := strings.concatenate({safe, "<hr><pre>", fallback, "</pre>"})
+		delete(safe)
+		safe = combined
+	}
 	defer delete(safe)
 	doc := htmlsafe.wrap_document(safe, row.subject)
 	defer delete(doc)
@@ -3901,6 +3908,9 @@ main :: proc() {
 	if prompt := os.get_env("MIMAIL_AGENT_PROMPT", context.temp_allocator); len(prompt) > 0 {
 		app.view = .Agent
 	}
+	if len(os.get_env("MIMAIL_OPEN_HTML", context.temp_allocator)) > 0 && app.store_ready && app.selected >= 0 && app.selected < len(app.messages) {
+		open_message_html(&app)
+	}
 	if len(os.get_env("MIMAIL_COMPOSE", context.temp_allocator)) > 0 && app.store_ready {
 		start_blank_draft(&app)
 		if len(os.get_env("MIMAIL_COMPOSE_SEND", context.temp_allocator)) > 0 {
@@ -3962,8 +3972,10 @@ main :: proc() {
 		delete(app.draft_created_by)
 		delete(app.draft_in_reply_to)
 		delete(app.draft_references)
-		os.remove_all(fmt.tprintf("/tmp/mimail-html-%d", os.get_pid()))
-		os.remove_all(fmt.tprintf("/tmp/mimail-attachments-%d", os.get_pid()))
+		if len(os.get_env("MIMAIL_KEEP_TEMP", context.temp_allocator)) == 0 {
+			os.remove_all(fmt.tprintf("/tmp/mimail-html-%d", os.get_pid()))
+			os.remove_all(fmt.tprintf("/tmp/mimail-attachments-%d", os.get_pid()))
+		}
 		if app.store_ready do store.store_close(&app.db)
 	}
 

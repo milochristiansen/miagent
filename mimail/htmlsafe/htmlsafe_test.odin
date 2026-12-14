@@ -43,4 +43,26 @@ test_wrap_document_sets_csp :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(out, "Content-Security-Policy"))
 	testing.expect(t, strings.contains(out, "default-src 'none'"))
 	testing.expect(t, strings.contains(out, "<p>hi</p>"))
+	testing.expect(t, !strings.contains(out, "MISSING CLOSE BRACE"))
+	testing.expect(t, !strings.contains(out, "font%"))
+}
+
+@(test)
+test_visible_content_and_plain_fallback :: proc(t: ^testing.T) {
+	testing.expect(t, has_visible_content(`<p>hello</p>`))
+	testing.expect(t, has_visible_content(`<div><img src="data:image/png;base64,AA"></div>`))
+	stripped := sanitize(`<style>body{color:red}</style>`)
+	defer delete(stripped)
+	testing.expect(t, !has_visible_content(stripped))
+	plain := plain_text_html("hello <world>\nnext")
+	defer delete(plain)
+	testing.expect(t, strings.contains(plain, "hello &lt;world&gt;"))
+	testing.expect(t, strings.contains(plain, "<br>"))
+}
+
+@(test)
+test_unclosed_style_does_not_drop_body :: proc(t: ^testing.T) {
+	out := sanitize(`<style>body{color:red}<p>Visible body</p>`)
+	defer delete(out)
+	testing.expect(t, strings.contains(out, "Visible body"))
 }
