@@ -2725,7 +2725,7 @@ draw_agent :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 
 	hovered_link := -1
 	hovered_image := -1
-	if hover_transcript {
+	if !app.agent_image_viewer.open && hover_transcript {
 		for link, i in links {
 			if ui.rect_contains(link.rect, app.mouse.x, app.mouse.y) {
 				hovered_link = i
@@ -2740,7 +2740,7 @@ draw_agent :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 		}
 	}
 
-	if ui.igIsMouseClicked_Bool(0, false) {
+	if !app.agent_image_viewer.open && ui.igIsMouseClicked_Bool(0, false) {
 		delete(app.agent_view.link_press_url)
 		app.agent_view.link_press_url = ""
 		app.agent_view.link_press_active = false
