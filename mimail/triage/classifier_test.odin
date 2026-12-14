@@ -285,3 +285,29 @@ test_live_clef_classifier_optional :: proc(t: ^testing.T) {
 	testing.expect_value(t, source, "model")
 	testing.expect(t, len(priority) > 0)
 }
+
+@(test)
+test_classify_unclassified_skips_decided_mail :: proc(t: ^testing.T) {
+	st, account, first, _, ok := fixture(t)
+	if !ok do return
+	defer store.store_close(&st)
+	p1 := answer_priority(first, "normal", 0.9)
+	c1 := answer_category(first, "work")
+	a1 := answer_action(first, 0.1)
+	defer { delete(p1); delete(c1); delete(a1) }
+	reply := strings.concatenate({
+		`{"model":"clef","answers":{`, p1, `,`, c1, `,`, a1,
+		`},"usage":{"input_tokens":3,"output_tokens":0}}`,
+	})
+	capture := Capture{reply = reply}
+	report := classify_unclassified(&st, account, ".", fake_clef, &capture)
+	defer {
+		delete(capture.state)
+		delete(capture.questions)
+		delete(capture.reply)
+	}
+	testing.expect_value(t, report.err, "")
+	testing.expect_value(t, report.candidates, 1)
+	testing.expect_value(t, report.applied, 1)
+	delete(report.model)
+}

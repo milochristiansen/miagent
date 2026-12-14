@@ -84,3 +84,14 @@ test_rewrite_cid_images :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(out, "data:image/png;base64,aGVsbG8="))
 	testing.expect(t, !strings.contains(out, "cid:"))
 }
+
+@(test)
+test_brief_debounce_window :: proc(t: ^testing.T) {
+	a := Mimail_App{}
+	brief_mark_dirty(&a, 100)
+	testing.expect_value(t, a.brief_due_at, 400.0)
+	brief_mark_dirty(&a, 200)
+	testing.expect_value(t, a.brief_due_at, 500.0)
+	brief_mark_dirty(&a, 1000)
+	testing.expect_value(t, a.brief_due_at, 500.0)
+}

@@ -354,6 +354,13 @@ Mimail_App :: struct {
 	brief_body:  string,
 	brief_model: string,
 	brief_note:  string,
+	brief_prev_body:  string,
+	brief_prev_model: string,
+	brief_prev_date:  string,
+	brief_day:        string,
+	brief_due_at:     f64,
+	brief_pending_since: f64,
+	brief_day_checked_at: f64,
 	agent_view:  turnview.Conversation_View,
 	reader_sel: ui.Sel_State,
 	reader_for: i64,
@@ -1129,12 +1136,18 @@ draw_notifications :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 }
 
 load_daily_brief :: proc(app: ^Mimail_App) {
-	if len(app.brief_body) > 0 {
-		delete(app.brief_body)
-		delete(app.brief_model)
-		app.brief_body = ""
-		app.brief_model = ""
-	}
+	delete(app.brief_body)
+	delete(app.brief_model)
+	delete(app.brief_prev_body)
+	delete(app.brief_prev_model)
+	delete(app.brief_prev_date)
+	delete(app.brief_day)
+	app.brief_body = ""
+	app.brief_model = ""
+	app.brief_prev_body = ""
+	app.brief_prev_model = ""
+	app.brief_prev_date = ""
+	app.brief_day = ""
 	if !app.store_ready do return
 	body, model, found, err := brief.cached(&app.db)
 	if len(err) > 0 {
@@ -1142,31 +1155,57 @@ load_daily_brief :: proc(app: ^Mimail_App) {
 		delete(err)
 		delete(body)
 		delete(model)
-		return
-	}
-	if found {
+	} else if found {
 		app.brief_body = body
 		app.brief_model = model
 	} else {
 		delete(body)
 		delete(model)
 	}
+	prev_body, prev_model, prev_found, prev_err := brief.cached_previous(&app.db)
+	if len(prev_err) > 0 {
+		fmt.eprintln("mimail previous brief:", prev_err)
+		delete(prev_err)
+		delete(prev_body)
+		delete(prev_model)
+	} else if prev_found {
+		app.brief_prev_body = prev_body
+		app.brief_prev_model = prev_model
+		app.brief_prev_date = brief.previous_date()
+	} else {
+		delete(prev_body)
+		delete(prev_model)
+	}
+	app.brief_day = brief.local_date()
 }
 
 generate_daily_brief :: proc(app: ^Mimail_App) {
 	name := len(app.account_name) > 0 ? app.account_name : "there"
-	body, model, err := brief.generate_and_save(&app.db, app.account_id, name, app.data_dir)
+	account_id := app.unified ? i64(0) : app.account_id
+	body, model, err := brief.generate_and_save(&app.db, account_id, name, app.data_dir)
 	if len(err) > 0 {
 		delete(app.brief_note)
 		app.brief_note = err
 		return
 	}
-	delete(app.brief_body)
-	delete(app.brief_model)
-	app.brief_body = body
-	app.brief_model = model
+	delete(body)
+	delete(model)
+	app.brief_due_at = 0
+	app.brief_pending_since = 0
+	load_daily_brief(app)
 	delete(app.brief_note)
 	app.brief_note = strings.clone("Brief generated.")
+}
+
+brief_mark_dirty :: proc(app: ^Mimail_App, now: f64) {
+	if app.brief_due_at <= 0 {
+		app.brief_pending_since = now
+		app.brief_due_at = now + 300.0
+	} else if now - app.brief_pending_since < 900.0 {
+		// Keep pushing the debounce window forward until it has been pending
+		// for 15 minutes; after that, let the already-scheduled run happen.
+		app.brief_due_at = now + 300.0
+	}
 }
 
 run_model_triage :: proc(app: ^Mimail_App) {
@@ -1179,6 +1218,9 @@ run_model_triage :: proc(app: ^Mimail_App) {
 			report.applied, report.low_confidence, report.skipped, report.invalid, report.candidates)
 	}
 	load_messages(app)
+	if report.applied > 0 do brief_mark_dirty(app, glfw.GetTime())
+	delete(report.model)
+	delete(report.err)
 }
 
 draw_daily :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
@@ -1202,15 +1244,29 @@ draw_daily :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 		ui.text_font(list, f.ui, 11, x + 28, 82, th.fg_dim, app.brief_note)
 	}
 
-	if len(app.brief_body) == 0 {
+	if len(app.brief_body) == 0 && len(app.brief_prev_body) == 0 {
 		ui.text_font(list, f.ui, 14, x + 28, 116, th.fg_dim,
-			"No brief yet. Generate one after ingest and triage.")
+			"No brief yet.")
 		return
 	}
 	if len(app.brief_model) > 0 {
 		ui.text_font(list, f.ui, TINY_PX, x + w - 170, 58, th.fg_faint, fmt.tprintf("prose: %s", app.brief_model))
 	}
-	_ = markdown.draw_markdown(list, f.ui, f.mono, 14.5, x + 28, 108, w - 56, th, app.brief_body, th.fg)
+	y := f32(108)
+	if len(app.brief_body) > 0 {
+		ui.text_font(list, f.mono, 10.5, x + 28, y, th.fg_faint,
+			fmt.tprintf("TODAY · %s", len(app.brief_day) > 0 ? app.brief_day : ""))
+		y += 24
+		y += markdown.draw_markdown(list, f.ui, f.mono, 14.5, x + 28, y, w - 56, th, app.brief_body, th.fg)
+		if len(app.brief_prev_body) > 0 do y += 24
+	}
+	if len(app.brief_prev_body) > 0 {
+		ui.rule(list, x + 28, x + w - 28, y - 8, th.border_soft)
+		ui.text_font(list, f.mono, 10.5, x + 28, y + 8, th.fg_faint,
+			fmt.tprintf("PREVIOUS DAY · %s", app.brief_prev_date))
+		y += 34
+		_ = markdown.draw_markdown(list, f.ui, f.mono, 14.5, x + 28, y, w - 56, th, app.brief_prev_body, th.fg)
+	}
 }
 
 rule_source_text :: proc(rule: store.Rule_Row) -> string {
@@ -3835,6 +3891,21 @@ draw_mimail_image_viewer :: proc(app: ^Mimail_App) {
 	}
 }
 
+brief_tick :: proc(app: ^Mimail_App) {
+	now := glfw.GetTime()
+	if app.brief_due_at > 0 && now >= app.brief_due_at {
+		app.brief_due_at = 0
+		app.brief_pending_since = 0
+		generate_daily_brief(app)
+	}
+	if app.store_ready && now - app.brief_day_checked_at >= 30.0 {
+		app.brief_day_checked_at = now
+		date := brief.local_date()
+		if date != app.brief_day do load_daily_brief(app)
+		delete(date)
+	}
+}
+
 run_inbox_sync :: proc(app: ^Mimail_App) {
 	if app.sync_running || !app.store_ready do return
 	app.sync_running = true
@@ -3917,6 +3988,7 @@ auto_sync_tick :: proc(app: ^Mimail_App) {
 mimail_frame :: proc(app: ^Mimail_App) {
 	auto_sync_tick(app)
 	watch_tick(app)
+	brief_tick(app)
 	mimail_file_picker_poll(app)
 	poll_agent(app)
 	poll_proofread(app)
@@ -3990,6 +4062,7 @@ configured_accounts_ingest :: proc(app: ^Mimail_App) -> bool {
 	}
 	defer mailconfig.accounts_destroy(accounts)
 	defer mailconfig.server_destroy(&server)
+	any_new := false
 
 	for cfg in accounts {
 		archive_root := len(server.archive_root) > 0 ? server.archive_root : cfg.archive_path
@@ -4052,12 +4125,26 @@ configured_accounts_ingest :: proc(app: ^Mimail_App) -> bool {
 			cfg.address, stats.listed, stats.inserted, stats.duplicates, stats.archived, stats.pruned,
 			stats.rules_run, stats.rules_matched, stats.notifications, stats.failed)
 		notify_new_ingest(app, before_unread)
+		if stats.inserted > 0 do any_new = true
+		// Filters/rules already ran inside ingest. Classify any messages that
+		// still have no priority/category decision before moving on.
+		triage_report := triage.classify_unclassified(&app.db, account, app.data_dir)
+		if len(triage_report.err) > 0 {
+			fmt.eprintln("mimail triage:", triage_report.err)
+		} else if triage_report.applied > 0 {
+			fmt.printf("mimail triage %s: %d applied, %d low confidence, %d invalid (of %d)\n",
+				cfg.address, triage_report.applied, triage_report.low_confidence,
+				triage_report.invalid, triage_report.candidates)
+		}
+		delete(triage_report.model)
+		delete(triage_report.err)
 		if len(warnings) > 0 {
 			fmt.eprintln("mimail ingest warnings:", warnings)
 			delete(warnings)
 		}
 		store.account_row_destroy(&row)
 	}
+	if any_new do brief_mark_dirty(app, glfw.GetTime())
 	return true
 }
 
@@ -4203,6 +4290,11 @@ main :: proc() {
 							fmt.printf("mimail ingest: %d listed, %d inserted, %d duplicates, %d archived, %d pruned, %d rules (%d matched, %d notified), %d failed\n",
 								stats.listed, stats.inserted, stats.duplicates, stats.archived, stats.pruned, stats.rules_run,
 								stats.rules_matched, stats.notifications, stats.failed)
+							triage_report := triage.classify_unclassified(&app.db, account, app.data_dir)
+							if len(triage_report.err) > 0 do fmt.eprintln("mimail triage:", triage_report.err)
+							delete(triage_report.model)
+							delete(triage_report.err)
+							if stats.inserted > 0 do brief_mark_dirty(&app, glfw.GetTime())
 							after_unread, after_err := store.store_unread_notification_count(&app.db)
 							if len(after_err) > 0 {
 								delete(after_err)
@@ -4253,7 +4345,8 @@ main :: proc() {
 	load_daily_brief(&app)
 	if len(os.get_env("MIMAIL_BRIEF", context.temp_allocator)) > 0 && app.store_ready {
 		name := len(app.account_name) > 0 ? app.account_name : "there"
-		body, berr := brief.generate_deterministic(&app.db, app.account_id, name)
+		brief_account := app.unified ? i64(0) : app.account_id
+		body, berr := brief.generate_deterministic(&app.db, brief_account, name)
 		if len(berr) == 0 {
 			hash := brief.input_hash(body)
 			date := brief.local_date()
@@ -4335,6 +4428,10 @@ main :: proc() {
 		delete(app.brief_body)
 		delete(app.brief_model)
 		delete(app.brief_note)
+		delete(app.brief_prev_body)
+		delete(app.brief_prev_model)
+		delete(app.brief_prev_date)
+		delete(app.brief_day)
 		delete(app.agent_note)
 		delete(app.agent_session_path)
 		delete(app.agent_session_title)

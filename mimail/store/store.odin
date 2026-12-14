@@ -1817,6 +1817,28 @@ store_decision_source :: proc(store: ^Store, message_id: i64) -> (source: string
 	return stmt_column_text(stmt, 0), true, ""
 }
 
+store_unclassified_inbox_ids :: proc(store: ^Store, account_id: i64, limit: int = 0) -> (ids: []i64, err: string) {
+	stmt, prep_err := stmt_prepare(store.db, `
+		SELECT m.id FROM messages m
+		LEFT JOIN decisions d ON d.message_id = m.id
+		WHERE m.account_id = ? AND m.is_archived = 0 AND m.is_trashed = 0
+		  AND d.message_id IS NULL
+		ORDER BY m.received_at ASC, m.id ASC
+		LIMIT ?`)
+	if len(prep_err) > 0 do return nil, prep_err
+	defer stmt_finalize(&stmt)
+	stmt_bind_i64(stmt, 1, account_id)
+	stmt_bind_i64(stmt, 2, limit > 0 ? i64(limit) : i64(-1))
+	out := make([dynamic]i64, 0, 16)
+	for {
+		rc := stmt_step(stmt)
+		if rc == SQLITE_DONE do break
+		if rc != SQLITE_ROW do return nil, db_errmsg(store.db)
+		append(&out, stmt_column_i64(stmt, 0))
+	}
+	return out[:], ""
+}
+
 Brief_Item :: struct {
 	id:          i64,
 	subject:     string,
@@ -1841,19 +1863,20 @@ brief_items_destroy :: proc(items: ^[]Brief_Item) {
 	items^ = nil
 }
 
-store_brief_items :: proc(store: ^Store, account_id: i64, limit := 40) -> (items: []Brief_Item, err: string) {
+store_brief_items :: proc(store: ^Store, account_id: i64, day_start, day_end: i64) -> (items: []Brief_Item, err: string) {
 	stmt, prep_err := stmt_prepare(store.db, `
 		SELECT m.id, m.subject, d.priority, COALESCE(d.summary, ''), COALESCE(d.reason, ''),
 		       m.received_at, d.needs_action
 		FROM messages m JOIN decisions d ON d.message_id = m.id
-		WHERE m.account_id = ? AND m.is_trashed = 0 AND d.priority <> 'noise'
-		ORDER BY CASE d.priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 ELSE 2 END,
-		         m.received_at DESC
-		LIMIT ?`)
+		WHERE (? = 0 OR m.account_id = ?) AND m.is_trashed = 0 AND d.priority <> 'noise'
+		  AND m.received_at >= ? AND m.received_at < ?
+		ORDER BY m.received_at ASC, m.id ASC`)
 	if len(prep_err) > 0 do return nil, prep_err
 	defer stmt_finalize(&stmt)
 	stmt_bind_i64(stmt, 1, account_id)
-	stmt_bind_i64(stmt, 2, i64(limit))
+	stmt_bind_i64(stmt, 2, account_id)
+	stmt_bind_i64(stmt, 3, day_start)
+	stmt_bind_i64(stmt, 4, day_end)
 	out := make([dynamic]Brief_Item, 0, 16)
 	for {
 		rc := stmt_step(stmt)

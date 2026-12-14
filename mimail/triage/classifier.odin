@@ -70,28 +70,79 @@ classify_with :: proc(
 	user_data: rawptr,
 	limit := 20,
 ) -> Report {
-	actual_limit := min(limit, 20)
-	rows, rerr := store.store_inbox(st, account_id, actual_limit)
-	if len(rerr) > 0 do return Report{err = rerr}
-	defer store.message_rows_destroy(&rows)
+	ids, ierr := store.store_unclassified_inbox_ids(st, account_id, limit)
+	if len(ierr) > 0 do return Report{err = ierr}
+	defer delete(ids)
+	return classify_ids_with(st, account_id, project_dir, ids, run, user_data)
+}
 
+// classify_unclassified processes every currently unclassified inbox message
+// in one sync pass, in deterministic (received_at, id) order. Work is chunked
+// so each Clef request stays small; messages that receive a low-confidence
+// answer are not retried in the same pass.
+classify_unclassified :: proc(
+	st: ^store.Store,
+	account_id: i64,
+	project_dir: string,
+	run: clef.Run = clef.run,
+	user_data: rawptr = nil,
+) -> Report {
+	ids, ierr := store.store_unclassified_inbox_ids(st, account_id, 0)
+	if len(ierr) > 0 do return Report{err = ierr}
+	defer delete(ids)
+	out := Report{}
+	for i := 0; i < len(ids); i += 20 {
+		end := min(i + 20, len(ids))
+		part := classify_ids_with(st, account_id, project_dir, ids[i:end], run, user_data)
+		out.candidates += part.candidates
+		out.applied += part.applied
+		out.low_confidence += part.low_confidence
+		out.skipped += part.skipped
+		out.invalid += part.invalid
+		out.input_tokens += part.input_tokens
+		out.output_tokens += part.output_tokens
+		if len(part.model) > 0 && len(out.model) == 0 {
+			out.model = part.model
+		} else {
+			delete(part.model)
+		}
+		if len(part.err) > 0 {
+			out.err = part.err
+			break
+		}
+	}
+	return out
+}
+
+classify_ids_with :: proc(
+	st: ^store.Store,
+	account_id: i64,
+	project_dir: string,
+	ids: []i64,
+	run: clef.Run,
+	user_data: rawptr,
+) -> Report {
+	report := Report{}
 	account := account_address(st, account_id)
 	defer delete(account)
-	inputs := make([dynamic]Classifier_Input, 0, len(rows))
+	inputs := make([dynamic]Classifier_Input, 0, len(ids))
 	defer {
 		for &inp in inputs do destroy_input(&inp)
 		delete(inputs)
 	}
-	for row in rows {
-		source, has_decision, serr := store.store_decision_source(st, row.id)
+	for message_id in ids {
+		source, has_decision, serr := store.store_decision_source(st, message_id)
 		if len(serr) > 0 do return Report{err = serr}
 		if has_decision {
 			delete(source)
-			if source == "script" || source == "user" do continue
+			if source == "script" || source == "user" {
+				report.skipped += 1
+				continue
+			}
 		} else {
 			delete(source)
 		}
-		detail, found, derr := store.store_get_message(st, row.id)
+		detail, found, derr := store.store_get_message(st, message_id)
 		if len(derr) > 0 do return Report{err = derr}
 		if !found do continue
 		facts := compute_facts(detail, account)
@@ -117,7 +168,7 @@ classify_with :: proc(
 		store.message_detail_destroy(&detail)
 	}
 
-	report := Report{candidates = len(inputs)}
+	report.candidates = len(inputs)
 	if len(inputs) == 0 do return report
 	since := time.to_unix_seconds(time.now()) - 86400
 	used, uerr := store.store_model_tokens_since(st, since)
