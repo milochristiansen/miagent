@@ -1279,9 +1279,9 @@ Undo is a first-class action: archive, trash, label, and priority changes all sh
 
 ## 13. Multi-account and multi-domain
 
-- **Account** = one inbox/address/domain, one Maildir + archive path, one SSH host (a host may serve several accounts).
-- **Identity** = a send-as address, potentially aliased to an account.
-- Schema supports both from day one; v1 UI can expose one identity per account and add aliases later.
+- **Server** = one mail transport/Maildir host. MiMail has one server, described once at the top of `accounts.json`; it is not repeated per inbox.
+- **Account** = one inbox/address/domain and its Maildir/archive paths on that server.
+- **Identity** = a send-as address belonging to an account/inbox. An account may have several aliases; identities are not server-scoped.
 - Threads are scoped per account. Cross-account linking is opt-in and only when Message-ID matches exactly.
 - Daily brief spans all accounts by default; filterable per account. Notifications respect per-account thresholds and quiet hours.
 - Per-account colour dot is used in the sidebar, message rows, and day panel.
@@ -1530,6 +1530,11 @@ Implementation starts at `MIGRATION.md` Phase 1, then M1 in §16.
 ```json
 {
   "version": 2,
+  "server": {
+    "source": "ssh",
+    "ssh_host": "mail-edge",
+    "ssh_user": "mimail"
+  },
   "accounts": [
     {
       "id": "personal",
@@ -1537,13 +1542,15 @@ Implementation starts at `MIGRATION.md` Phase 1, then M1 in §16.
       "display_name": "Milo Hart",
       "domain": "milohart.com",
       "color": "#b294bb",
-      "source": "local",
-      "inbox_path": "~/Projects/ScratchProject/fixtures/maildir/milohart.com/milo",
-      "archive_path": "/tmp/mimail-archive/milohart.com/milo",
+      "inbox_path": "/var/mail/vhosts/milohart.com/milo/Maildir",
+      "archive_path": "/srv/mail-archive/milohart.com/milo",
       "scan": ["new", "cur"],
       "archive_max_bytes": 268435456000,
       "archive_min_free_bytes": 21474836480,
-      "identities": [{ "address": "milo@milohart.com", "display_name": "Milo Hart" }]
+      "identities": [
+        { "address": "milo@milohart.com", "display_name": "Milo Hart" },
+        { "address": "milo@spindle.tools", "display_name": "Milo Hart" }
+      ]
     },
     {
       "id": "work",
@@ -1551,9 +1558,6 @@ Implementation starts at `MIGRATION.md` Phase 1, then M1 in §16.
       "display_name": "Milo Hart",
       "domain": "northstar.dev",
       "color": "#81a2be",
-      "source": "ssh",
-      "ssh_host": "mail-edge",
-      "ssh_user": "mimail",
       "inbox_path": "/var/mail/vhosts/northstar.dev/milo/Maildir",
       "archive_path": "/srv/mail-archive/northstar.dev/milo",
       "scan": ["new", "cur"],

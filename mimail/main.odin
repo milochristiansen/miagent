@@ -3581,16 +3581,18 @@ notify_new_ingest :: proc(app: ^Mimail_App, before_unread: i64) {
 // configured_accounts_ingest loads accounts.json, upserts every account into
 // SQLite, and ingests each one through its configured local/SSH source.
 configured_accounts_ingest :: proc(app: ^Mimail_App) -> bool {
-	accounts, note := mailconfig.accounts_load()
+	accounts, server, note := mailconfig.accounts_load()
 	if len(note) > 0 {
 		fmt.eprintln("mimail accounts:", note)
 		delete(note)
 	}
 	if len(accounts) == 0 {
 		mailconfig.accounts_destroy(accounts)
+		mailconfig.server_destroy(&server)
 		return false
 	}
 	defer mailconfig.accounts_destroy(accounts)
+	defer mailconfig.server_destroy(&server)
 
 	for cfg in accounts {
 		input := store.Account_Input{
@@ -3614,6 +3616,12 @@ configured_accounts_ingest :: proc(app: ^Mimail_App) -> bool {
 			delete(aerr)
 			continue
 		}
+		for ident in cfg.identities {
+			if _, ierr := store.store_ensure_identity(&app.db, account, ident.address, ident.display_name, ident.signature_md); len(ierr) > 0 {
+				fmt.eprintln("mimail identity:", ierr)
+				delete(ierr)
+			}
+		}
 		row, found, rerr := store.store_get_account(&app.db, account)
 		if len(rerr) > 0 {
 			fmt.eprintln("mimail account:", rerr)
@@ -3621,8 +3629,9 @@ configured_accounts_ingest :: proc(app: ^Mimail_App) -> bool {
 			continue
 		}
 		if !found do continue
+		source_name := len(server.source) > 0 ? server.source : cfg.source
 		opts := ingest.Ingest_Options{
-			source_kind = cfg.source == "ssh" ? .SSH : .Local,
+			source_kind = source_name == "ssh" ? .SSH : .Local,
 			maildir_root = row.inbox_path,
 			raw_dir = fmt.tprintf("%s/raw", app.data_dir),
 			attachment_dir = fmt.tprintf("%s/attachments", app.data_dir),
@@ -3631,10 +3640,10 @@ configured_accounts_ingest :: proc(app: ^Mimail_App) -> bool {
 			archive_min_free_bytes = row.archive_min_free_bytes,
 			scan_new = row.scan_new,
 			scan_cur = row.scan_cur,
-			ssh_host = row.ssh_host,
-			ssh_user = row.ssh_user,
-			ssh_key = cfg.ssh_key,
-			ssh_config = cfg.ssh_config,
+			ssh_host = len(server.ssh_host) > 0 ? server.ssh_host : row.ssh_host,
+			ssh_user = len(server.ssh_user) > 0 ? server.ssh_user : row.ssh_user,
+			ssh_key = len(server.ssh_key) > 0 ? server.ssh_key : cfg.ssh_key,
+			ssh_config = len(server.ssh_config) > 0 ? server.ssh_config : cfg.ssh_config,
 		}
 		before_unread, before_err := store.store_unread_notification_count(&app.db)
 		if len(before_err) > 0 do delete(before_err)

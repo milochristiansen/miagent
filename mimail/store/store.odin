@@ -2295,7 +2295,7 @@ identity_rows_destroy :: proc(rows: ^[]Identity_Row) {
 	rows^ = nil
 }
 
-store_ensure_identity :: proc(store: ^Store, account_id: i64, address, display_name: string) -> (id: i64, err: string) {
+store_ensure_identity :: proc(store: ^Store, account_id: i64, address, display_name: string, signature_md: string = "") -> (id: i64, err: string) {
 	stmt, prep_err := stmt_prepare(store.db, `
 		SELECT id FROM identities WHERE account_id = ? AND address = ? LIMIT 1`)
 	if len(prep_err) > 0 do return 0, prep_err
@@ -2305,17 +2305,31 @@ store_ensure_identity :: proc(store: ^Store, account_id: i64, address, display_n
 	if rc == SQLITE_ROW {
 		id = stmt_column_i64(stmt, 0)
 		stmt_finalize(&stmt)
+		update, uerr := stmt_prepare(store.db, `
+			UPDATE identities SET
+				display_name = CASE WHEN ? != '' THEN ? ELSE display_name END,
+				signature_md = CASE WHEN ? != '' THEN ? ELSE signature_md END
+			WHERE id = ?`)
+		if len(uerr) > 0 do return id, uerr
+		defer stmt_finalize(&update)
+		stmt_bind_text(update, 1, display_name)
+		stmt_bind_text(update, 2, display_name)
+		stmt_bind_text(update, 3, signature_md)
+		stmt_bind_text(update, 4, signature_md)
+		stmt_bind_i64(update, 5, id)
+		if rc := stmt_step(update); rc != SQLITE_DONE do return id, db_errmsg(store.db)
 		return id, ""
 	}
 	stmt_finalize(&stmt)
 	insert, ierr := stmt_prepare(store.db, `
 		INSERT INTO identities (account_id, address, display_name, signature_md)
-		VALUES (?, ?, ?, '')`)
+		VALUES (?, ?, ?, ?)`)
 	if len(ierr) > 0 do return 0, ierr
 	defer stmt_finalize(&insert)
 	stmt_bind_i64(insert, 1, account_id)
 	stmt_bind_text(insert, 2, address)
 	stmt_bind_text(insert, 3, display_name)
+	stmt_bind_text(insert, 4, signature_md)
 	if rc := stmt_step(insert); rc != SQLITE_DONE do return 0, db_errmsg(store.db)
 	return db_last_insert_rowid(store.db), ""
 }

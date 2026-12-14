@@ -28,6 +28,7 @@ marked as an implementation choice to validate.
 | Code-mode UX | Code is visible by default and collapsible. “Save as rule” is prominent; it attaches a trigger, not a capability reduction. |
 | MCP | Not used by MiMail. The agent is in-app. |
 | Sending | Compose, identities, outbox, retry, and HTML browser hand-off are implemented. The SMTP2GO provider adapter is a deterministic stub (`MIMAIL_SEND_STUB`) until its API contract is finalized. |
+| Server/identity | One server transport is configured once at the top of `accounts.json`. Accounts are inboxes on that server; identities are send-as addresses under an inbox and can include aliases. |
 
 ## Mail source and archive
 

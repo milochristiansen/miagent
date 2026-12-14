@@ -237,7 +237,7 @@ mimail/           MiMail mail frontend (M1 shell) + planning handoff
   rules/          package `rules`: stored-program input/output, dry-run tests, execution, audit, undo
   quickrule/      package `quickrule`: JSON condition/action vocabulary -> psychoscript
   notify/         package `notify`: notify-send bridge + quiet-hours policy
-  config/         package `mailconfig`: config.json + accounts.json load/save
+  config/         package `mailconfig`: config.json + accounts.json (single server, inboxes, identities)
   send/           package `send`: outbound request/result seam + deterministic SMTP2GO stub
   htmlsafe/       package `htmlsafe`: conservative HTML sanitizer + browser-handoff wrapper
   agent/          package `agent`: mail frontend tool adapter + prompt + result helpers
