@@ -487,25 +487,30 @@ This ordering is the whole crash-safety story. Do not archive before committing,
 
 ```json
 {
-  "id": "work",
-  "address": "milo@northstar.dev",
-  "display_name": "Milo Hart",
-  "domain": "northstar.dev",
-  "color": "#81a2be",
-  "ssh_host": "mail-edge",
-  "ssh_user": "mimail",
-  "inbox_path": "/var/mail/vhosts/northstar.dev/milo/Maildir",
-  "archive_path": "/srv/mail-archive/northstar.dev/milo",
-  "scan": ["new", "cur"],
-  "archive_max_bytes": 268435456000,
-  "archive_min_free_bytes": 21474836480
+  "server": {
+    "source": "ssh",
+    "ssh_host": "mail-edge",
+    "ssh_user": "mimail",
+    "archive_root": "/srv/mail-archive",
+    "archive_max_bytes": 268435456000,
+    "archive_min_free_bytes": 21474836480
+  },
+  "accounts": [{
+    "address": "milo@northstar.dev",
+    "display_name": "Milo Hart",
+    "domain": "northstar.dev",
+    "color": "#81a2be",
+    "inbox_path": "/var/mail/vhosts/northstar.dev/milo/Maildir",
+    "scan": ["new", "cur"],
+    "send": true
+  }]
 }
 ```
 
 - `inbox_path` must be the Maildir root, not `new/`.
-- `archive_path` should be on a separate volume if possible. Same-filesystem moves are atomic; cross-filesystem moves are copy + fsync + unlink.
+- The archive root and byte/free-space caps belong to the single server, not to individual inboxes. Same-filesystem moves are atomic; cross-filesystem moves are copy + fsync + unlink.
 - `scan` normally includes both `new` and `cur`: if another client (or Dovecot) marks a message read, it moves from `new` to `cur`; we still want to ingest it. If MiMail is the only client, scanning `new` is enough, but `cur` is cheap insurance.
-- The archive cap is bytes, not days. `archive_min_free_bytes` keeps the volume from filling.
+- The archive cap is bytes, not days. `archive_min_free_bytes` keeps the shared archive volume from filling.
 
 ### Pull algorithm
 
@@ -1429,7 +1434,7 @@ Done: layout, tone, agent/code-mode boundary, server abstraction, repo home, and
 - SMTP2GO outbox, retries, Sent copy, threading headers.
 - Compose with agent proofreading; draft provenance.
 - “Open HTML” sanitised browser hand-off, `cid:` data URIs, temp cleanup.
-- Multiple accounts/domains, per-account archive caps, aliases.
+- Multiple accounts/domains, one server archive policy, aliases.
 - Settings UI, export/backup, install/packaging, `.desktop` + icon.
 - Acceptance: test send succeeds; HTML opens sanitised in browser; three accounts across three domains; one account’s failure doesn’t block another.
 
@@ -1534,7 +1539,10 @@ Implementation starts at `MIGRATION.md` Phase 1, then M1 in §16.
   "server": {
     "source": "ssh",
     "ssh_host": "mail-edge",
-    "ssh_user": "mimail"
+    "ssh_user": "mimail",
+    "archive_root": "/srv/mail-archive",
+    "archive_max_bytes": 268435456000,
+    "archive_min_free_bytes": 21474836480
   },
   "accounts": [
     {
@@ -1544,10 +1552,7 @@ Implementation starts at `MIGRATION.md` Phase 1, then M1 in §16.
       "domain": "milohart.com",
       "color": "#b294bb",
       "inbox_path": "/var/mail/vhosts/milohart.com/milo/Maildir",
-      "archive_path": "/srv/mail-archive/milohart.com/milo",
       "scan": ["new", "cur"],
-      "archive_max_bytes": 268435456000,
-      "archive_min_free_bytes": 21474836480,
       "identities": [
         { "address": "milo@milohart.com", "display_name": "Milo Hart" },
         { "address": "milo@spindle.tools", "display_name": "Milo Hart" }
@@ -1560,9 +1565,7 @@ Implementation starts at `MIGRATION.md` Phase 1, then M1 in §16.
       "domain": "northstar.dev",
       "color": "#81a2be",
       "inbox_path": "/var/mail/vhosts/northstar.dev/milo/Maildir",
-      "archive_path": "/srv/mail-archive/northstar.dev/milo",
       "scan": ["new", "cur"],
-      "archive_max_bytes": 268435456000,
       "identities": [{ "address": "milo@northstar.dev", "display_name": "Milo Hart" }]
     }
   ]

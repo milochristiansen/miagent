@@ -57,10 +57,10 @@ make mimail && ./build/mimail
 ```
 
 `accounts.json` has one top-level `server` transport (`source`, `ssh_host`,
-`ssh_user`, optional `ssh_key`/`ssh_config`) and a list of inboxes. Each inbox
-has its own address, Maildir/archive paths, scan folders, archive caps, and
-optional `identities` for send-as aliases. Set `"send": false` to make an
-inbox receive-only. The SSH key defaults to
+`ssh_user`, optional `ssh_key`/`ssh_config`, `archive_root`, and archive
+byte/free-space caps) and a list of inboxes. Each inbox has its own address,
+Maildir path, scan folders, and optional `identities` for send-as aliases. Set
+`"send": false` to make an inbox receive-only. The SSH key defaults to
 `$MIAGENT_CONFIG_DIR/mimail/ssh/mimail_ed25519`; set `ssh_key` only to override
 it. SSH is non-interactive, uses `BatchMode`, strict host-key checking, and the
 dedicated private key. Ingest commits to SQLite first, then archives the

@@ -15,11 +15,14 @@ DEFAULT_ARCHIVE_MAX_BYTES      :: i64(40) * 1024 * 1024 * 1024
 DEFAULT_ARCHIVE_MIN_FREE_BYTES :: i64(10) * 1024 * 1024 * 1024
 
 Server_Config :: struct {
-	source:     string, // "local" | "ssh"
-	ssh_host:   string,
-	ssh_user:   string,
-	ssh_key:    string,
-	ssh_config: string,
+	source:                 string, // "local" | "ssh"
+	ssh_host:               string,
+	ssh_user:               string,
+	ssh_key:                string,
+	ssh_config:             string,
+	archive_root:           string,
+	archive_max_bytes:      i64,
+	archive_min_free_bytes: i64,
 }
 
 Identity_Config :: struct {
@@ -92,6 +95,15 @@ accounts_load :: proc() -> (accounts: []Account_Config, server: Server_Config, n
 		server.ssh_user = clone_string_field(server_obj, "ssh_user")
 		server.ssh_key = clone_string_field(server_obj, "ssh_key")
 		server.ssh_config = clone_string_field(server_obj, "ssh_config")
+		server.archive_root = clone_string_field(server_obj, "archive_root")
+		server.archive_max_bytes = DEFAULT_ARCHIVE_MAX_BYTES
+		server.archive_min_free_bytes = DEFAULT_ARCHIVE_MIN_FREE_BYTES
+		if n := jsonutil.integer(jsonutil.get(server_obj, "archive_max_bytes")); n > 0 {
+			server.archive_max_bytes = n
+		}
+		if n := jsonutil.integer(jsonutil.get(server_obj, "archive_min_free_bytes")); n > 0 {
+			server.archive_min_free_bytes = n
+		}
 	}
 
 	out := make([dynamic]Account_Config, 0, len(raw_accounts))
@@ -255,6 +267,7 @@ server_destroy :: proc(server: ^Server_Config) {
 	delete(server.ssh_user)
 	delete(server.ssh_key)
 	delete(server.ssh_config)
+	delete(server.archive_root)
 	server^ = {}
 }
 

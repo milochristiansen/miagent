@@ -2,7 +2,10 @@
   "server": {
     "source": "ssh",
     "ssh_host": "ssh.rsnotifier.com",
-    "ssh_user": "mimail"
+    "ssh_user": "mimail",
+    "archive_root": "/srv/mail-archive",
+    "archive_max_bytes": 268435456000,
+    "archive_min_free_bytes": 21474836480
   },
   "accounts": [
     {
@@ -12,14 +15,20 @@
       "domain": "rsnotifier.com",
       "color": "#81a2be",
       "inbox_path": "/srv/newvps/data/mail/mail-data/rsnotifier.com/milo",
-      "archive_path": "/srv/mail-archive/rsnotifier.com/milo",
-      "scan": ["new", "cur"],
-      "archive_max_bytes": 42949672960,
-      "archive_min_free_bytes": 10737418240,
+      "scan": [
+        "new",
+        "cur"
+      ],
       "send": true,
       "identities": [
-        { "address": "milo@rsnotifier.com", "display_name": "Milo" },
-        { "address": "hello@rsnotifier.com", "display_name": "Milo" }
+        {
+          "address": "milo@rsnotifier.com",
+          "display_name": "Milo"
+        },
+        {
+          "address": "hello@rsnotifier.com",
+          "display_name": "Milo"
+        }
       ]
     },
     {
@@ -29,12 +38,16 @@
       "domain": "rsnotifier.com",
       "color": "#b294bb",
       "inbox_path": "/srv/newvps/data/mail/mail-data/rsnotifier.com/support",
-      "archive_path": "/srv/mail-archive/rsnotifier.com/support",
-      "scan": ["new", "cur"],
-      "archive_max_bytes": 42949672960,
+      "scan": [
+        "new",
+        "cur"
+      ],
       "send": true,
       "identities": [
-        { "address": "support@rsnotifier.com", "display_name": "RSN Support" }
+        {
+          "address": "support@rsnotifier.com",
+          "display_name": "RSN Support"
+        }
       ]
     },
     {
@@ -44,9 +57,10 @@
       "domain": "rsnotifier.com",
       "color": "#8abeb7",
       "inbox_path": "/srv/newvps/data/mail/mail-data/rsnotifier.com/notifications",
-      "archive_path": "/srv/mail-archive/rsnotifier.com/notifications",
-      "scan": ["new", "cur"],
-      "archive_max_bytes": 42949672960,
+      "scan": [
+        "new",
+        "cur"
+      ],
       "send": false
     }
   ]

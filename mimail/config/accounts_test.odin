@@ -22,7 +22,10 @@ test_accounts_load_ssh_and_scan :: proc(t: ^testing.T) {
 	  "server": {
 	    "source": "ssh",
 	    "ssh_host": "ssh.rsnotifier.com",
-	    "ssh_user": "mimail"
+	    "ssh_user": "mimail",
+	    "archive_root": "/srv/mail-archive",
+	    "archive_max_bytes": 123456,
+	    "archive_min_free_bytes": 789
 	  },
 	  "accounts": [{
 	    "address": "test@rsnotifier.com",
@@ -54,6 +57,9 @@ test_accounts_load_ssh_and_scan :: proc(t: ^testing.T) {
 	testing.expect_value(t, accounts[0].source, "ssh")
 	testing.expect_value(t, accounts[0].ssh_host, "ssh.rsnotifier.com")
 	testing.expect_value(t, server.ssh_host, "ssh.rsnotifier.com")
+	testing.expect_value(t, server.archive_root, "/srv/mail-archive")
+	testing.expect_value(t, server.archive_max_bytes, i64(123456))
+	testing.expect_value(t, server.archive_min_free_bytes, i64(789))
 	if testing.expect_value(t, len(accounts[0].identities), 2) {
 		testing.expect_value(t, accounts[0].identities[0].address, "test@rsnotifier.com")
 		testing.expect_value(t, accounts[0].identities[1].address, "alias@rsnotifier.com")

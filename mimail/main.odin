@@ -3622,6 +3622,9 @@ configured_accounts_ingest :: proc(app: ^Mimail_App) -> bool {
 	defer mailconfig.server_destroy(&server)
 
 	for cfg in accounts {
+		archive_root := len(server.archive_root) > 0 ? server.archive_root : cfg.archive_path
+		archive_max := server.archive_max_bytes > 0 ? server.archive_max_bytes : cfg.archive_max_bytes
+		archive_min := server.archive_min_free_bytes > 0 ? server.archive_min_free_bytes : cfg.archive_min_free_bytes
 		input := store.Account_Input{
 			address = cfg.address,
 			display_name = cfg.display_name,
@@ -3631,11 +3634,11 @@ configured_accounts_ingest :: proc(app: ^Mimail_App) -> bool {
 			ssh_host = cfg.ssh_host,
 			ssh_user = cfg.ssh_user,
 			inbox_path = cfg.inbox_path,
-			archive_path = cfg.archive_path,
+			archive_path = archive_root,
 			scan_new = cfg.scan_new,
 			scan_cur = cfg.scan_cur,
-			archive_max_bytes = cfg.archive_max_bytes,
-			archive_min_free_bytes = cfg.archive_min_free_bytes,
+			archive_max_bytes = archive_max,
+			archive_min_free_bytes = archive_min,
 		}
 		account, aerr := store.store_upsert_account(&app.db, input)
 		if len(aerr) > 0 {
