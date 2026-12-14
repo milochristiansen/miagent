@@ -329,3 +329,38 @@ test_search_quotes_fts_syntax :: proc(t: ^testing.T) {
 	testing.expect_value(t, qerr, "")
 	testing.expect_value(t, len(quoted), 1)
 }
+
+@(test)
+test_attachment_rows_roundtrip :: proc(t: ^testing.T) {
+	s, err := store_open(":memory:")
+	if !testing.expectf(t, len(err) == 0, "store_open: %s", err) do return
+	defer store_close(&s)
+	account, _ := store_insert_account(&s, Account_Input{
+		address = "milo@northstar.dev", display_name = "Milo", domain = "northstar.dev",
+		color = "#81a2be", inbox_path = "/tmp/Inbox", archive_path = "/tmp/archive",
+	})
+	thread, _ := store_insert_thread(&s, Thread_Input{
+		account_id = account, subject_norm = "files", last_message_at = 1, message_count = 1, unread_count = 0,
+	})
+	message, inserted, merr := store_insert_message(&s, Message_Input{
+		account_id = account, thread_id = thread, raw_sha256 = "attach-1", raw_path = "/tmp/raw",
+		subject = "Files", from_json = "[]", to_json = "[]", received_at = 1, snippet = "",
+		body_text = "see attached", has_attachments = true, from_text = "", to_text_ = "",
+	})
+	if !testing.expectf(t, len(merr) == 0 && inserted, "message: %s", merr) do return
+	id, aerr := store_insert_attachment(&s, Attachment_Input{
+		message_id = message, sha256 = "abc", filename = "report.pdf", mime = "application/pdf",
+		size_bytes = 5, blob_path = "/tmp/attachments/abc",
+	})
+	if !testing.expectf(t, len(aerr) == 0, "insert attachment: %s", aerr) do return
+	testing.expect(t, id > 0)
+	rows, lerr := store_list_attachments(&s, message)
+	defer attachment_rows_destroy(&rows)
+	if !testing.expectf(t, len(lerr) == 0, "list attachments: %s", lerr) do return
+	if testing.expect_value(t, len(rows), 1) {
+		testing.expect_value(t, rows[0].filename, "report.pdf")
+		testing.expect_value(t, rows[0].mime, "application/pdf")
+		testing.expect_value(t, rows[0].size_bytes, 5)
+		testing.expect_value(t, rows[0].blob_path, "/tmp/attachments/abc")
+	}
+}

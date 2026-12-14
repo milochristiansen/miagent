@@ -150,3 +150,77 @@ return null;`,
 	testing.expect_value(t, pruned.pruned, 2)
 	testing.expect_value(t, archive_entry_count(archive_root), 0)
 }
+
+@(test)
+test_ingest_extracts_attachment_blob :: proc(t: ^testing.T) {
+	root := fmt.tprintf("/tmp/mimail-ingest-attach-%d", os.get_pid())
+	raw_dir := fmt.tprintf("%s-raw", root)
+	attachment_dir := fmt.tprintf("%s-attachments", root)
+	archive_root := fmt.tprintf("%s-archive", root)
+	os.remove_all(root)
+	os.remove_all(raw_dir)
+	os.remove_all(attachment_dir)
+	os.remove_all(archive_root)
+	defer os.remove_all(root)
+	defer os.remove_all(raw_dir)
+	defer os.remove_all(attachment_dir)
+	defer os.remove_all(archive_root)
+	_ = os.make_directory_all(fmt.tprintf("%s/new", root))
+	_ = os.make_directory_all(fmt.tprintf("%s/cur", root))
+
+	raw := "From: Sarah <sarah@northstar.dev>\r\n" +
+		"To: Milo <milo@northstar.dev>\r\n" +
+		"Subject: Files\r\n" +
+		"Content-Type: multipart/mixed; boundary=\"m\"\r\n" +
+		"\r\n" +
+		"--m\r\n" +
+		"Content-Type: text/plain; charset=utf-8\r\n" +
+		"\r\n" +
+		"see attached\r\n" +
+		"--m\r\n" +
+		"Content-Type: application/pdf; name=\"report.pdf\"\r\n" +
+		"Content-Disposition: attachment; filename=\"report.pdf\"\r\n" +
+		"Content-Transfer-Encoding: base64\r\n" +
+		"\r\n" +
+		"aGVsbG8=\r\n" +
+		"--m--\r\n"
+	if !testing.expectf(t, os.write_entire_file(fmt.tprintf("%s/new/files.eml", root), raw) == nil, "write message") do return
+
+	st, err := store.store_open(":memory:")
+	if !testing.expectf(t, len(err) == 0, "store: %s", err) do return
+	defer store.store_close(&st)
+	account, aerr := store.store_insert_account(&st, store.Account_Input{
+		address = "milo@northstar.dev", display_name = "Milo", domain = "northstar.dev",
+		color = "#81a2be", inbox_path = root, archive_path = archive_root,
+	})
+	if !testing.expectf(t, len(aerr) == 0, "account: %s", aerr) do return
+
+	stats, warnings := ingest_maildir(&st, account, Ingest_Options{
+		maildir_root = root,
+		raw_dir = raw_dir,
+		attachment_dir = attachment_dir,
+		archive_root = archive_root,
+	})
+	testing.expect_value(t, stats.inserted, 1)
+	testing.expect_value(t, warnings, "")
+
+	inbox, ierr := store.store_inbox(&st, account, 10)
+	defer store.message_rows_destroy(&inbox)
+	if !testing.expectf(t, len(ierr) == 0, "inbox: %s", ierr) do return
+	if !testing.expect_value(t, len(inbox), 1) do return
+
+	atts, atterr := store.store_list_attachments(&st, inbox[0].id)
+	defer store.attachment_rows_destroy(&atts)
+	if !testing.expectf(t, len(atterr) == 0, "attachments: %s", atterr) do return
+	if testing.expect_value(t, len(atts), 1) {
+		testing.expect_value(t, atts[0].filename, "report.pdf")
+		testing.expect_value(t, atts[0].mime, "application/pdf")
+		testing.expect_value(t, atts[0].size_bytes, 5)
+		testing.expect(t, os.exists(atts[0].blob_path))
+		blob, berr := os.read_entire_file_from_path(atts[0].blob_path, context.allocator)
+		if testing.expect(t, berr == nil) {
+			defer delete(blob)
+			testing.expect_value(t, string(blob), "hello")
+		}
+	}
+}

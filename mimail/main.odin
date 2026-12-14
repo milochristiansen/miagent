@@ -313,6 +313,8 @@ Mimail_App :: struct {
 	thread_open: bool,
 	thread_rows: []store.Message_Detail,
 	thread_loaded_for: i64,
+	selected_attachments: []store.Attachment_Row,
+	selected_attachments_for: i64,
 	rules:       []store.Rule_Row,
 	rule_selected: int,
 	rule_history: []store.Rule_Version_Row,
@@ -332,8 +334,12 @@ Mimail_App :: struct {
 	brief_model: string,
 	brief_note:  string,
 	agent_view:  turnview.Conversation_View,
+	agent_image_cache: markdown.Image_Cache,
+	agent_image_viewer: markdown.Image_Viewer,
 	agent_input: [2048]u8,
 	agent_input_focus: bool,
+	agent_attachments: [dynamic]string,
+	file_picker: Mimail_File_Picker,
 	agent_note:  string,
 	agent_session_path: string,
 	agent_session_title: string,
@@ -713,6 +719,67 @@ app_messages_destroy :: proc(app: ^Mimail_App) {
 	for &m in app.messages do ui_message_destroy(&m)
 	delete(app.messages)
 	app.messages = nil
+	app.selected_attachments_for = 0
+	store.attachment_rows_destroy(&app.selected_attachments)
+}
+
+load_selected_attachments :: proc(app: ^Mimail_App) {
+	if app.selected < 0 || app.selected >= len(app.messages) || app.messages[app.selected].id <= 0 {
+		app.selected_attachments_for = 0
+		store.attachment_rows_destroy(&app.selected_attachments)
+		return
+	}
+	id := app.messages[app.selected].id
+	if app.selected_attachments_for == id do return
+	store.attachment_rows_destroy(&app.selected_attachments)
+	app.selected_attachments_for = id
+	rows, err := store.store_list_attachments(&app.db, id)
+	if len(err) > 0 {
+		delete(err)
+		return
+	}
+	app.selected_attachments = rows
+}
+
+open_attachment :: proc(app: ^Mimail_App, row: store.Attachment_Row) {
+	if len(row.blob_path) == 0 || !os.exists(row.blob_path) {
+		delete(app.agent_note)
+		app.agent_note = strings.clone("Attachment file is missing.")
+		return
+	}
+	name := os.base(row.filename)
+	if len(name) == 0 do name = fmt.tprintf("attachment-%d", row.id)
+	safe := strings.builder_make()
+	defer delete(safe.buf)
+	for c in name {
+		if c == '/' || c == '\\' || c == ':' {
+			strings.write_byte(&safe, '_')
+		} else {
+			strings.write_rune(&safe, c)
+		}
+	}
+	dir := fmt.tprintf("/tmp/mimail-attachments-%d", os.get_pid())
+	defer delete(dir)
+	if err := os.make_directory_all(dir); err != nil && !os.exists(dir) {
+		delete(app.agent_note)
+		app.agent_note = fmt.aprintf("Opening attachment: %v", err)
+		return
+	}
+	path := fmt.tprintf("%s/%d-%s", dir, row.id, strings.to_string(safe))
+	defer delete(path)
+	data, rerr := os.read_entire_file_from_path(row.blob_path, context.allocator)
+	if rerr != nil {
+		delete(app.agent_note)
+		app.agent_note = fmt.aprintf("Opening attachment: %v", rerr)
+		return
+	}
+	defer delete(data)
+	if err := os.write_entire_file(path, data); err != nil {
+		delete(app.agent_note)
+		app.agent_note = fmt.aprintf("Opening attachment: %v", err)
+		return
+	}
+	ui.mi_open_path(ui.zstr(path))
 }
 
 parse_sender :: proc(from_json: string) -> (name, address: string) {
@@ -803,6 +870,7 @@ load_messages :: proc(app: ^Mimail_App) {
 	} else {
 		app.selected = clamp(app.selected, 0, len(app.messages) - 1)
 	}
+	load_selected_attachments(app)
 }
 
 load_labels :: proc(app: ^Mimail_App) {
@@ -1202,6 +1270,7 @@ select_message :: proc(app: ^Mimail_App, index: int) {
 	if app.selected != index do app.why_open = false
 	if app.selected != index do app.label_menu_open = false
 	app.selected = index
+	load_selected_attachments(app)
 	msg := &app.messages[index]
 	if msg.unread && msg.id > 0 {
 		if err := store.store_set_read(&app.db, msg.id, true); len(err) > 0 {
@@ -1561,6 +1630,12 @@ draw_label_menu :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 	}
 }
 
+attachment_size :: proc(n: int) -> string {
+	if n >= 1024 * 1024 do return fmt.tprintf("%.1f MB", f32(n) / (1024.0 * 1024.0))
+	if n >= 1024 do return fmt.tprintf("%.1f KB", f32(n) / 1024.0)
+	return fmt.tprintf("%d B", n)
+}
+
 draw_reader :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 	th := app.th
 	f := app.f
@@ -1675,6 +1750,27 @@ draw_reader :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 	body_y := f32(184)
 	if len(labels) > 0 do body_y = 198
 	ui.rule(list, x + 24, x + w - 24, body_y - 16, th.border_soft)
+
+	if len(app.selected_attachments) > 0 {
+		ay := body_y
+		ui.text_font(list, f.mono, 10, x + 32, ay, th.fg_faint,
+			fmt.tprintf("ATTACHMENTS · %d", len(app.selected_attachments)))
+		ay += 18
+		for row, i in app.selected_attachments {
+			chip := ui.rect(x + 32, ay, w - 64, 28)
+			ui.panel(list, chip, th.bg_raised, 5, th.border_soft, 1)
+			ui.text_elided(list, f.ui, 11.5, chip.x + 10, chip.y + 7, chip.w - 220, th.fg, row.filename)
+			ui.text_font(list, f.mono, 9.5, chip.x + chip.w - 204, chip.y + 8, th.fg_faint,
+				fmt.tprintf("%s · %s", attachment_size(row.size_bytes), row.mime))
+			if ui.button(list, ui.zstr(fmt.tprintf("##attach-open-%d", i)),
+				ui.rect(chip.x + chip.w - 72, chip.y + 3, 60, 22), "Open", f.ui, 10,
+				th.fg, th.bg_panel, th.bg_hover, th.bg_active, 4, th.border_soft) {
+				open_attachment(app, row)
+			}
+			ay += 32
+		}
+		body_y = ay + 8
+	}
 
 	body_w := w - 64
 	_ = markdown.draw_markdown(list, f.ui, f.mono, 15.0, x + 32, body_y, body_w, th, msg.body, th.fg)
@@ -2024,6 +2120,21 @@ agent_context_json :: proc(app: ^Mimail_App) -> string {
 			obj_set_json(&obj, "subject", json.String(strings.clone(msg.subject)))
 			obj_set_json(&obj, "sender", json.String(strings.clone(msg.sender)))
 			obj_set_json(&obj, "priority", json.String(strings.clone(msg.priority)))
+			atts, aerr := store.store_list_attachments(&app.db, msg.id)
+			if len(aerr) == 0 && len(atts) > 0 {
+				arr := make(json.Array, 0, len(atts))
+				for att in atts {
+					item := make(json.Object)
+					obj_set_json(&item, "filename", json.String(strings.clone(att.filename)))
+					obj_set_json(&item, "mime", json.String(strings.clone(att.mime)))
+					obj_set_json(&item, "size_bytes", json.Integer(att.size_bytes))
+					obj_set_json(&item, "is_inline", json.Boolean(att.is_inline))
+					append(&arr, item)
+				}
+				obj_set_json(&obj, "attachments", arr)
+			}
+			store.attachment_rows_destroy(&atts)
+			if len(aerr) > 0 do delete(aerr)
 			if app.agent_thread_context_enabled && msg.thread_id > 0 {
 				details, derr := store.store_thread_messages(&app.db, msg.thread_id)
 				if len(derr) == 0 {
@@ -2154,6 +2265,8 @@ new_agent_session :: proc(app: ^Mimail_App) {
 	app.agent_draft_id = 0
 	app.agent_tokens_used = 0
 	app.draft_editor_open = false
+	for path in app.agent_attachments do delete(path)
+	clear(&app.agent_attachments)
 	delete(app.agent_note)
 	app.agent_note = ""
 	ensure_agent_session(app)
@@ -2249,7 +2362,7 @@ submit_agent :: proc(app: ^Mimail_App) {
 	agent.mail_tool_state_clear(&app.agent_tool_state)
 	ctx_json := agent_context_json(app)
 	defer delete(ctx_json)
-	if !harness.harness_submit_context(&app.agent_harness, prompt, ctx_json) {
+	if !harness.harness_submit_context_files(&app.agent_harness, prompt, ctx_json, app.agent_attachments[:]) {
 		delete(app.agent_note)
 		app.agent_note = strings.clone("Could not queue the agent turn.")
 		return
@@ -2258,6 +2371,8 @@ submit_agent :: proc(app: ^Mimail_App) {
 	app.agent_running = true
 	app.agent_started_at = glfw.GetTime()
 	app.agent_input = {}
+	for path in app.agent_attachments do delete(path)
+	clear(&app.agent_attachments)
 }
 
 load_agent_sessions :: proc(app: ^Mimail_App) {
@@ -2308,6 +2423,8 @@ draw_session_picker :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 		title := agent.session_title(selected_path)
 		agent_harness_stop(app)
 		turnview.view_clear_messages(&app.agent_view)
+		for path in app.agent_attachments do delete(path)
+		clear(&app.agent_attachments)
 		delete(app.agent_session_path)
 		delete(app.agent_session_title)
 		app.agent_session_path = strings.clone(selected_path)
@@ -2421,6 +2538,29 @@ draw_agent_result :: proc(app: ^Mimail_App, list: ^ui.ImDrawList, x, y, w: f32) 
 	}
 }
 
+draw_agent_attachment_chips :: proc(app: ^Mimail_App, list: ^ui.ImDrawList, x, y, width: f32) {
+	th := app.th
+	f := app.f
+	cx := x
+	for path, i in app.agent_attachments {
+		name := os.base(path)
+		if len(name) == 0 do name = path
+		w := min(f32(240), width)
+		chip := ui.rect(cx, y, w, 24)
+		ui.panel(list, chip, ui.mix(th.bg_raised, th.fg, 0.035), 5, th.border_soft, 1)
+		ui.text_elided(list, f.ui, 11, chip.x + 8, chip.y + 6, chip.w - 34, th.fg_dim, name)
+		if ui.button(list, ui.zstr(fmt.tprintf("##agent-attach-remove-%d", i)),
+			ui.rect(chip.x + chip.w - 22, chip.y + 2, 20, 20), "x", f.ui, 9,
+			th.fg_faint, th.bg_raised, th.bg_hover, th.bg_active, 3, th.border_soft) {
+			delete(path)
+			ordered_remove(&app.agent_attachments, i)
+			return
+		}
+		cx += w + 6
+		if cx + w > x + width do break
+	}
+}
+
 draw_agent :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 	th := app.th
 	f := app.f
@@ -2525,7 +2665,8 @@ draw_agent :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 	}
 	ui.rule(list, chat_x, chat_x + chat_w, header_bottom, th.border_soft)
 
-	composer_h := f32(118)
+	attach_h := len(app.agent_attachments) > 0 ? f32(32) : 0
+	composer_h := 118 + attach_h
 	composer_y := h - composer_h - 16
 	result_h := len(app.agent_result.kind) > 0 ? f32(82) : 0
 	sources_h := len(app.agent_sources) > 0 ? f32(30) : 0
@@ -2536,10 +2677,27 @@ draw_agent :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 	if sources_h > 0 do clip_bottom = min(clip_bottom, sources_y - 8)
 	if len(app.agent_result.kind) > 0 do clip_bottom = min(clip_bottom, result_card_y - 8)
 	if app.agent_draft_id > 0 do clip_bottom = min(clip_bottom, draft_card_y - 8)
+	links := make([dynamic]markdown.Md_Link_Rect, 0, 32)
+	defer delete(links)
+	image_rects := make([dynamic]markdown.Md_Image_Rect, 0, 8)
+	defer delete(image_rects)
+	image_ctx := markdown.Md_Image_Context{
+		cache = &app.agent_image_cache,
+		base_dir = app.data_dir,
+		rects = &image_rects,
+	}
+	transcript_rect := ui.rect(chat_x, header_bottom + 8, chat_w, clip_bottom - (header_bottom + 8))
+	hover_transcript := ui.rect_contains(transcript_rect, app.mouse.x, app.mouse.y)
+	sel_interest := hover_transcript || app.agent_view.sel.dragging || ui.sel_has_selection(&app.agent_view.sel)
+	ui.sel_begin_frame(&app.agent_view.sel)
 	render_ctx := turnview.Render_Context{
 		fonts = app.f,
 		th = app.th,
 		now = f32(glfw.GetTime()),
+		active = app.agent_running,
+		sel = sel_interest ? &app.agent_view.sel : nil,
+		links = &links,
+		images = &image_ctx,
 		assistant_name = "MiAgent",
 	}
 	ui.mi_set_cursor_screen(chat_x, header_bottom + 8)
@@ -2554,6 +2712,7 @@ draw_agent :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 		for &msg, i in app.agent_view.messages {
 			y += turnview.draw_message(child, &msg, i, origin.x, y, chat_w, &render_ctx)
 		}
+		ui.sel_draw_highlights(child, &app.agent_view.sel, th)
 		ui.mi_set_cursor_screen(origin.x, y)
 		ui.igDummy(ui.ivec2(1, 1))
 		if app.agent_view.follow do ui.igSetScrollHereY(1.0)
@@ -2562,6 +2721,98 @@ draw_agent :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 		}
 		app.agent_view.last_scroll_y = ui.igGetScrollY()
 		ui.igEndChild()
+	}
+
+	hovered_link := -1
+	hovered_image := -1
+	if hover_transcript {
+		for link, i in links {
+			if ui.rect_contains(link.rect, app.mouse.x, app.mouse.y) {
+				hovered_link = i
+				break
+			}
+		}
+		for image, i in image_rects {
+			if ui.rect_contains(image.rect, app.mouse.x, app.mouse.y) {
+				hovered_image = i
+				break
+			}
+		}
+	}
+
+	if ui.igIsMouseClicked_Bool(0, false) {
+		delete(app.agent_view.link_press_url)
+		app.agent_view.link_press_url = ""
+		app.agent_view.link_press_active = false
+		app.agent_view.image_press_asset = nil
+		app.agent_view.image_press_active = false
+		if hovered_image >= 0 {
+			app.agent_view.image_press_asset = image_rects[hovered_image].asset
+			app.agent_view.image_press_x = app.mouse.x
+			app.agent_view.image_press_y = app.mouse.y
+			app.agent_view.image_press_active = true
+		} else if hovered_link >= 0 {
+			app.agent_view.link_press_url = strings.clone(links[hovered_link].url)
+			app.agent_view.link_press_x = app.mouse.x
+			app.agent_view.link_press_y = app.mouse.y
+			app.agent_view.link_press_active = true
+		}
+	}
+
+	suppress_selection := app.agent_view.image_press_active || app.agent_image_viewer.open
+	if !suppress_selection {
+		ui.sel_process_mouse(&app.agent_view.sel, transcript_rect, app.mouse)
+	} else {
+		app.agent_view.sel.mouse_was_down = ui.igIsMouseDown_Nil(0)
+	}
+
+	if ui.igIsMouseReleased_Nil(0) {
+		if app.agent_view.link_press_active {
+			moved_x := math.abs(app.mouse.x - app.agent_view.link_press_x)
+			moved_y := math.abs(app.mouse.y - app.agent_view.link_press_y)
+			if hovered_link >= 0 && moved_x <= 4 && moved_y <= 4 &&
+			   links[hovered_link].url == app.agent_view.link_press_url {
+				ui.mi_open_uri(ui.zstr(links[hovered_link].url))
+			}
+			delete(app.agent_view.link_press_url)
+			app.agent_view.link_press_url = ""
+			app.agent_view.link_press_active = false
+		}
+		if app.agent_view.image_press_active {
+			moved_x := math.abs(app.mouse.x - app.agent_view.image_press_x)
+			moved_y := math.abs(app.mouse.y - app.agent_view.image_press_y)
+			if hovered_image >= 0 && moved_x <= 4 && moved_y <= 4 &&
+			   image_rects[hovered_image].asset == app.agent_view.image_press_asset {
+				markdown.image_viewer_open(&app.agent_image_viewer, app.agent_view.image_press_asset)
+			}
+			app.agent_view.image_press_asset = nil
+			app.agent_view.image_press_active = false
+		}
+	}
+
+	if hover_transcript && ui.sel_hovered(&app.agent_view.sel, app.mouse.x, app.mouse.y) {
+		ui.mi_io_set_mouse_cursor(i32(ui.CURSOR_TEXT))
+	}
+	if hovered_link >= 0 {
+		ui.mi_io_set_mouse_cursor(i32(ui.CURSOR_HAND))
+		if len(links[hovered_link].tip) > 0 do ui.tooltip(links[hovered_link].tip)
+	}
+	if hovered_image >= 0 {
+		ui.mi_io_set_mouse_cursor(i32(ui.CURSOR_HAND))
+		if len(image_rects[hovered_image].alt) > 0 do ui.tooltip(image_rects[hovered_image].alt)
+	}
+	if ui.mi_io_key_ctrl() != 0 && ui.mi_io_key_shift() == 0 && ui.mi_io_want_text_input() == 0 &&
+	   ui.igIsKeyPressed_Bool(ui.KEY_C, false) && (ui.sel_has_selection(&app.agent_view.sel) || hover_transcript) {
+		copied := ""
+		if ui.sel_has_selection(&app.agent_view.sel) {
+			copied = ui.sel_copy(&app.agent_view.sel)
+		} else {
+			copied = turnview.view_copy_all(&app.agent_view)
+		}
+		if len(copied) > 0 {
+			ui.mi_set_clipboard(ui.zstr(copied))
+			delete(copied)
+		}
 	}
 
 	if sources_h > 0 {
@@ -2586,6 +2837,8 @@ draw_agent :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 
 	composer_rect := ui.rect(chat_x, composer_y, chat_w, composer_h)
 	ui.panel(list, composer_rect, th.bg_panel, 7, th.border_soft, 1)
+	if attach_h > 0 do draw_agent_attachment_chips(app, list, composer_rect.x + 14, composer_rect.y + 5, composer_rect.w - 28)
+	input_rect := ui.rect(composer_rect.x, composer_rect.y + attach_h, composer_rect.w, 118)
 	refocus := app.agent_input_focus
 	app.agent_input_focus = false
 	composer_result := ui.prompt_composer(list, ui.Prompt_Composer_Options{
@@ -2594,22 +2847,24 @@ draw_agent :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 		buffer_len = uint(len(app.agent_input)),
 		hint = "Message MiMail…",
 		instruction = "Enter to send  ·  Shift+Enter for a new line  ·  Esc to stop",
-		rect = composer_rect,
+		rect = input_rect,
 		font = f.ui,
 		font_size = 15.0,
 		theme = th,
 		refocus = refocus,
 		running = app.agent_running,
 		show_attach = true,
-		attach_tooltip = "Attach files",
+		attach_tooltip = app.file_picker.running ? "Choosing files…" : "Attach files",
 	})
 	if composer_result.submitted && !app.agent_running do submit_agent(app)
 	if composer_result.stop_clicked {
 		cancel_agent(app)
 	}
 	if composer_result.attach_clicked {
-		delete(app.agent_note)
-		app.agent_note = strings.clone("Attachments unavailable.")
+		if !mimail_file_picker_start(app, "Attach files") {
+			delete(app.agent_note)
+			app.agent_note = strings.clone("Could not open the file picker.")
+		}
 	}
 
 	if app.draft_editor_open && app.agent_draft_id > 0 {
@@ -2747,7 +3002,63 @@ draw_settings :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 	}
 }
 
+draw_mimail_image_viewer :: proc(app: ^Mimail_App) {
+	v := &app.agent_image_viewer
+	if !v.open || v.asset == nil || v.asset.texture == 0 {
+		if v.open do markdown.image_viewer_close(v)
+		return
+	}
+	if !ui.mi_begin_overlay("##mimail-imageviewer", 0, 0, app.width, app.height) {
+		ui.igEnd()
+		return
+	}
+	defer ui.igEnd()
+	th := app.th
+	ui.mi_io_set_mouse_cursor(i32(ui.CURSOR_ARROW))
+	_ = ui.hit(ui.zstr("##mimail-imageviewer-block"), ui.rect(0, 0, app.width, app.height))
+
+	if ui.igIsKeyPressed_Bool(ui.KEY_ESCAPE, false) {
+		markdown.image_viewer_close(v)
+		return
+	}
+	list := ui.igGetForegroundDrawList_Nil()
+	ui.panel(list, ui.rect(0, 0, app.width, app.height), ui.rgb(0, 0, 0, 0.84), 0)
+	margin := markdown.IMAGE_VIEW_MARGIN
+	area := ui.rect(margin, margin, max(app.width - margin * 2, 40), max(app.height - margin * 2, 40))
+	_, _, width, height := markdown.image_entry_snapshot(v.asset)
+	fit := markdown.image_fit_rect(width, height, area.w, area.h, true, markdown.IMAGE_VIEW_MAX_SCALE)
+	img := ui.rect(area.x + (area.w - fit.w) * 0.5, area.y + (area.h - fit.h) * 0.5, fit.w, fit.h)
+	ui.panel(list, ui.rect(img.x - 10, img.y - 10, img.w + 20, img.h + 20), ui.rgb(0, 0, 0, 0.35), 10)
+	ui.mi_draw_image(list, u64(v.asset.texture), img.x, img.y, img.x + img.w, img.y + img.h,
+		0, 0, 1, 1, ui.color_u32(ui.rgb(255, 255, 255)), 6)
+	ui.panel(list, img, ui.rgb(0, 0, 0, 0), 6, ui.alpha(th.fg, 0.16), 1)
+
+	label := "Open externally"
+	tw, _ := ui.measure(app.f.ui, 12.0, label)
+	btn := ui.rect(img.x + img.w - tw - 34, img.y + 10, tw + 24, 28)
+	if img.w < btn.w + 32 || img.h < 56 {
+		btn.x = img.x + img.w - btn.w
+		btn.y = max(img.y - btn.h - 8, area.y)
+	}
+	over_btn := ui.rect_contains(btn, app.mouse.x, app.mouse.y)
+	fill := ui.alpha(th.bg_raised, over_btn ? 0.96 : 0.72)
+	ui.panel(list, btn, fill, 6, ui.alpha(th.fg, over_btn ? 0.22 : 0.10), 1)
+	ts := ui.ui_text_px(12.0)
+	ui.text_font(list, app.f.ui, 12.0, btn.x + 12, btn.y + (btn.h - ts) * 0.5 - ts * 0.06,
+		over_btn ? th.fg : th.fg_dim, label)
+	over_img := ui.rect_contains(img, app.mouse.x, app.mouse.y)
+	if over_btn || over_img do ui.mi_io_set_mouse_cursor(i32(ui.CURSOR_HAND))
+	if ui.igIsMouseClicked_Bool(0, false) {
+		if over_btn {
+			markdown.image_open_external(v.asset)
+		} else {
+			markdown.image_viewer_close(v)
+		}
+	}
+}
+
 mimail_frame :: proc(app: ^Mimail_App) {
+	mimail_file_picker_poll(app)
 	poll_agent(app)
 	poll_proofread(app)
 	handle_mail_shortcuts(app)
@@ -2776,6 +3087,7 @@ mimail_frame :: proc(app: ^Mimail_App) {
 		draw_agent(app, list)
 	}
 	draw_notifications(app, list)
+	draw_mimail_image_viewer(app)
 }
 
 notify_new_ingest :: proc(app: ^Mimail_App, before_unread: i64) {
@@ -2850,6 +3162,7 @@ configured_accounts_ingest :: proc(app: ^Mimail_App) -> bool {
 			source_kind = cfg.source == "ssh" ? .SSH : .Local,
 			maildir_root = row.inbox_path,
 			raw_dir = fmt.tprintf("%s/raw", app.data_dir),
+			attachment_dir = fmt.tprintf("%s/attachments", app.data_dir),
 			archive_root = row.archive_path,
 			archive_max_bytes = row.archive_max_bytes,
 			archive_min_free_bytes = row.archive_min_free_bytes,
@@ -2877,6 +3190,13 @@ configured_accounts_ingest :: proc(app: ^Mimail_App) -> bool {
 }
 
 main :: proc() {
+	// Hidden child mode for the XDG portal multi-file picker.
+	args := os.args
+	if len(args) >= 2 && args[1] == MIMAIL_FILES_FLAG {
+		mimail_file_picker_helper(args)
+		return
+	}
+
 	win_cfg := ui.Window_Config{
 		title = "MiMail",
 		width = WIN_W,
@@ -2919,6 +3239,7 @@ main :: proc() {
 	}
 
 	turnview.view_init(&app.agent_view)
+	markdown.image_cache_init(&app.agent_image_cache)
 	mail_cfg, config_note := mailconfig.load()
 	app.mail_config = mail_cfg
 	settings_editor_from_config(&app.settings, app.mail_config)
@@ -2991,6 +3312,7 @@ main :: proc() {
 							opts := ingest.Ingest_Options{
 								maildir_root = maildir_root,
 								raw_dir = fmt.tprintf("%s/raw", data_dir),
+								attachment_dir = fmt.tprintf("%s/attachments", data_dir),
 								archive_root = archive_root,
 								archive_max_bytes = account_row.archive_max_bytes,
 								archive_min_free_bytes = account_row.archive_min_free_bytes,
@@ -3087,12 +3409,18 @@ main :: proc() {
 		for label in app.labels do delete(label)
 		delete(app.labels)
 		if len(app.thread_rows) > 0 do store.message_details_destroy(app.thread_rows)
+		store.attachment_rows_destroy(&app.selected_attachments)
 		if len(app.session_choices) > 0 do agent.session_rows_destroy(&app.session_choices)
 		if len(app.account_choices) > 0 do store.account_rows_destroy(app.account_choices)
 		agent_result_clear(&app.agent_result)
 		agent_sources_clear(&app.agent_sources)
 		agent_harness_stop(&app)
+		markdown.image_viewer_close(&app.agent_image_viewer)
+		markdown.image_cache_destroy(&app.agent_image_cache)
 		agent.mail_tool_state_destroy(&app.agent_tool_state)
+		mimail_file_picker_destroy(&app.file_picker)
+		for path in app.agent_attachments do delete(path)
+		delete(app.agent_attachments)
 		if app.proofread_job != nil do proofread_job_destroy(app.proofread_job)
 		delete(app.draft_suggestion)
 		delete(app.agent_rule_id)

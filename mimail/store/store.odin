@@ -2147,3 +2147,88 @@ account_rows_destroy :: proc(rows: []Account_Row) {
 	for i in 0 ..< len(rows) do account_row_destroy(&rows[i])
 	delete(rows)
 }
+
+// --- attachments -----------------------------------------------------------
+
+Attachment_Input :: struct {
+	message_id: i64,
+	sha256:     string,
+	filename:   string,
+	mime:       string,
+	size_bytes: int,
+	is_inline:  bool,
+	blob_path:  string,
+}
+
+Attachment_Row :: struct {
+	id:         i64,
+	message_id: i64,
+	sha256:     string,
+	filename:   string,
+	mime:       string,
+	size_bytes: int,
+	is_inline:  bool,
+	blob_path:  string,
+}
+
+attachment_row_destroy :: proc(row: ^Attachment_Row) {
+	delete(row.sha256)
+	delete(row.filename)
+	delete(row.mime)
+	delete(row.blob_path)
+	row^ = {}
+}
+
+attachment_rows_destroy :: proc(rows: ^[]Attachment_Row) {
+	for &row in rows^ do attachment_row_destroy(&row)
+	delete(rows^)
+	rows^ = nil
+}
+
+store_insert_attachment :: proc(store: ^Store, input: Attachment_Input) -> (id: i64, err: string) {
+	stmt, prep_err := stmt_prepare(store.db, `
+		INSERT INTO attachments
+			(message_id, sha256, filename, mime, size_bytes, is_inline, blob_path)
+		VALUES (?, ?, ?, ?, ?, ?, ?)`)
+	if len(prep_err) > 0 do return 0, prep_err
+	defer stmt_finalize(&stmt)
+	stmt_bind_i64(stmt, 1, input.message_id)
+	stmt_bind_text(stmt, 2, input.sha256)
+	stmt_bind_text(stmt, 3, input.filename)
+	stmt_bind_text(stmt, 4, input.mime)
+	stmt_bind_i64(stmt, 5, i64(input.size_bytes))
+	stmt_bind_i64(stmt, 6, input.is_inline ? 1 : 0)
+	stmt_bind_text(stmt, 7, input.blob_path)
+	if rc := stmt_step(stmt); rc != SQLITE_DONE do return 0, db_errmsg(store.db)
+	return db_last_insert_rowid(store.db), ""
+}
+
+store_list_attachments :: proc(store: ^Store, message_id: i64) -> (rows: []Attachment_Row, err: string) {
+	stmt, prep_err := stmt_prepare(store.db, `
+		SELECT id, message_id, sha256, filename, mime, size_bytes, is_inline, blob_path
+		FROM attachments WHERE message_id = ? ORDER BY id`)
+	if len(prep_err) > 0 do return nil, prep_err
+	defer stmt_finalize(&stmt)
+	stmt_bind_i64(stmt, 1, message_id)
+	out := make([dynamic]Attachment_Row, 0, 4)
+	for {
+		rc := stmt_step(stmt)
+		if rc == SQLITE_DONE do break
+		if rc != SQLITE_ROW {
+			for &row in out do attachment_row_destroy(&row)
+			delete(out)
+			return nil, db_errmsg(store.db)
+		}
+		append(&out, Attachment_Row{
+			id = stmt_column_i64(stmt, 0),
+			message_id = stmt_column_i64(stmt, 1),
+			sha256 = stmt_column_text(stmt, 2),
+			filename = stmt_column_text(stmt, 3),
+			mime = stmt_column_text(stmt, 4),
+			size_bytes = int(stmt_column_i64(stmt, 5)),
+			is_inline = stmt_column_i64(stmt, 6) != 0,
+			blob_path = stmt_column_text(stmt, 7),
+		})
+	}
+	return out[:], ""
+}

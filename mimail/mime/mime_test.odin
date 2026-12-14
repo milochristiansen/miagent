@@ -65,6 +65,41 @@ test_attachment_detection :: proc(t: ^testing.T) {
 	defer mime_message_destroy(&msg)
 	testing.expect(t, msg.has_attachments)
 	testing.expect_value(t, msg.body_text, "hello")
+	if testing.expect_value(t, len(msg.attachments), 1) {
+		testing.expect_value(t, msg.attachments[0].filename, "report.pdf")
+		testing.expect_value(t, msg.attachments[0].mime, "application/pdf")
+		testing.expect_value(t, msg.attachments[0].data, "PDF")
+		testing.expect(t, !msg.attachments[0].is_inline)
+	}
+}
+
+@(test)
+test_inline_base64_image_attachment :: proc(t: ^testing.T) {
+	raw := "Subject: Inline\r\n" +
+		"Content-Type: multipart/related; boundary=\"r\"\r\n" +
+		"\r\n" +
+		"--r\r\n" +
+		"Content-Type: text/html; charset=utf-8\r\n" +
+		"\r\n" +
+		"<p>hello</p>\r\n" +
+		"--r\r\n" +
+		"Content-Type: image/png; name=\"pixel.png\"\r\n" +
+		"Content-Disposition: inline; filename=\"pixel.png\"\r\n" +
+		"Content-Transfer-Encoding: base64\r\n" +
+		"Content-ID: <pixel@example>\r\n" +
+		"\r\n" +
+		"aGVsbG8=\r\n" +
+		"--r--\r\n"
+	msg := parse(raw)
+	defer mime_message_destroy(&msg)
+	testing.expect(t, msg.has_attachments)
+	if testing.expect_value(t, len(msg.attachments), 1) {
+		testing.expect_value(t, msg.attachments[0].filename, "pixel.png")
+		testing.expect_value(t, msg.attachments[0].mime, "image/png")
+		testing.expect_value(t, msg.attachments[0].data, "hello")
+		testing.expect(t, msg.attachments[0].is_inline)
+		testing.expect_value(t, msg.attachments[0].content_id, "<pixel@example>")
+	}
 }
 
 @(test)

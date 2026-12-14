@@ -8,6 +8,14 @@ import "core:fmt"
 import "core:strings"
 import "core:unicode/utf8"
 
+Attachment_Part :: struct {
+	filename:   string,
+	mime:       string,
+	content_id: string,
+	data:       string,
+	is_inline:  bool,
+}
+
 Mime_Message :: struct {
 	subject:         string,
 	from:            string,
@@ -21,6 +29,7 @@ Mime_Message :: struct {
 	body_html:       string,
 	has_html:        bool,
 	has_attachments: bool,
+	attachments:     [dynamic]Attachment_Part,
 	parse_error:     string,
 }
 
@@ -35,6 +44,13 @@ mime_message_destroy :: proc(m: ^Mime_Message) {
 	delete(m.references_)
 	delete(m.body_text)
 	delete(m.body_html)
+	for &a in m.attachments {
+		delete(a.filename)
+		delete(a.mime)
+		delete(a.content_id)
+		delete(a.data)
+	}
+	delete(m.attachments)
 	delete(m.parse_error)
 	m^ = {}
 }
@@ -166,12 +182,14 @@ walk_entity :: proc(
 	defer delete(content_type)
 	disposition := strings.to_lower(header_get(e.headers, "content-disposition"))
 	defer delete(disposition)
-	if strings.has_prefix(disposition, "attachment") ||
-	   len(content_type_param(header_get(e.headers, "content-disposition"), "filename")) > 0 ||
-	   len(content_type_param(header_get(e.headers, "content-type"), "name")) > 0 {
-		out.has_attachments = true
-		return
+	filename := decode_header(content_type_param(header_get(e.headers, "content-disposition"), "filename"))
+	defer delete(filename)
+	if len(filename) == 0 {
+		delete(filename)
+		filename = decode_header(content_type_param(header_get(e.headers, "content-type"), "name"))
 	}
+	is_inline := strings.has_prefix(disposition, "inline")
+	is_attachment := strings.has_prefix(disposition, "attachment") || len(filename) > 0
 
 	if strings.has_prefix(content_type, "multipart/") {
 		boundary := content_type_param(header_get(e.headers, "content-type"), "boundary")
@@ -197,17 +215,24 @@ walk_entity :: proc(
 	}
 
 	if strings.has_prefix(content_type, "message/rfc822") {
-		// Nested messages are attachment-like for v1. Preserve the count.
-		out.has_attachments = true
+		name := strings.clone("message.eml")
+		append_attachment(out, name, "message/rfc822", header_get(e.headers, "content-id"), strings.clone(e.body), is_inline)
 		return
 	}
 
-	if !strings.has_prefix(content_type, "text/plain") && !strings.has_prefix(content_type, "text/html") {
-		if len(content_type) > 0 && !strings.has_prefix(content_type, "application/") {
-			// Unknown leaf types are treated as attachments if they carry a
-			// name; otherwise ignore them.
-			return
+	is_text := strings.has_prefix(content_type, "text/plain") || strings.has_prefix(content_type, "text/html")
+	if is_attachment || (!is_text && len(content_type) > 0) {
+		decoded, decode_warning := decode_transfer(e.body, header_get(e.headers, "content-transfer-encoding"))
+		if len(decode_warning) > 0 {
+			warn(warnings, decode_warning)
+			delete(decode_warning)
 		}
+		if len(filename) == 0 {
+			delete(filename)
+			filename = default_attachment_name(content_type, len(out.attachments))
+		}
+		append_attachment(out, filename, content_type, header_get(e.headers, "content-id"), decoded, is_inline)
+		filename = ""
 		return
 	}
 
@@ -232,6 +257,34 @@ walk_entity :: proc(
 		strings.write_string(plain, text)
 	}
 	delete(text)
+}
+
+append_attachment :: proc(out: ^Mime_Message, filename, mime, content_id, data: string, is_inline: bool) {
+	base_mime := mime
+	if semi := strings.index_byte(base_mime, ';'); semi >= 0 do base_mime = strings.trim_space(base_mime[:semi])
+	append(&out.attachments, Attachment_Part{
+		filename = filename,
+		mime = strings.clone(base_mime),
+		content_id = strings.clone(strings.trim_space(content_id)),
+		data = data,
+		is_inline = is_inline,
+	})
+	out.has_attachments = true
+}
+
+default_attachment_name :: proc(mime: string, index: int) -> string {
+	ext := ""
+	if slash := strings.index_byte(mime, '/'); slash >= 0 {
+		sub := mime[slash + 1:]
+		if semi := strings.index_byte(sub, ';'); semi >= 0 do sub = sub[:semi]
+		sub = strings.trim_space(sub)
+		if len(sub) > 0 && len(sub) <= 16 {
+			for c in sub do if !(c >= 'a' && c <= 'z') && !(c >= 'A' && c <= 'Z') && !(c >= '0' && c <= '9') do return fmt.aprintf("attachment-%d", index + 1)
+			ext = sub
+		}
+	}
+	if len(ext) == 0 do return fmt.aprintf("attachment-%d", index + 1)
+	return fmt.aprintf("attachment-%d.%s", index + 1, ext)
 }
 
 warn :: proc(b: ^strings.Builder, message: string) {

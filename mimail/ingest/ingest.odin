@@ -32,6 +32,7 @@ Ingest_Options :: struct {
 	source_kind:             source.Kind,
 	maildir_root:            string,
 	raw_dir:                 string,
+	attachment_dir:          string,
 	archive_root:            string,
 	archive_max_bytes:       i64,
 	archive_min_free_bytes:  i64,
@@ -239,6 +240,36 @@ ingest_one :: proc(
 	if !inserted do return .Duplicate, false, "", 0, 0, 0
 	if lerr := store.store_record_sync_file(st, account_id, msg_id, m.path, m.filename, m.size, m.mtime, sha); len(lerr) > 0 {
 		return .Failed, false, lerr, 0, 0, 0
+	}
+
+	if len(opts.attachment_dir) > 0 {
+		if derr := os.make_directory_all(opts.attachment_dir); derr != nil && !os.exists(opts.attachment_dir) {
+			warning = append_warning(warning, fmt.aprintf("creating attachment dir %s: %v", opts.attachment_dir, derr))
+		} else {
+			for &part in parsed.attachments {
+				part_sha := source.sha256_hex(transmute([]u8)part.data)
+				defer delete(part_sha)
+				blob_path := fmt.aprintf("%s/%s", opts.attachment_dir, part_sha)
+				defer delete(blob_path)
+				if !os.exists(blob_path) {
+					if werr := os.write_entire_file(blob_path, part.data); werr != nil {
+						warning = append_warning(warning, fmt.aprintf("writing attachment %s: %v", part.filename, werr))
+						continue
+					}
+				}
+				if _, aerr := store.store_insert_attachment(st, store.Attachment_Input{
+					message_id = msg_id,
+					sha256 = part_sha,
+					filename = part.filename,
+					mime = part.mime,
+					size_bytes = len(part.data),
+					is_inline = part.is_inline,
+					blob_path = blob_path,
+				}); len(aerr) > 0 {
+					warning = append_warning(warning, aerr)
+				}
+			}
+		}
 	}
 
 	// Run ingest rules after the commit. Rule mutations never re-enter ingest,
