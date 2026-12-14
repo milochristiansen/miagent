@@ -85,6 +85,6 @@ test_postmark_address_json :: proc(t: ^testing.T) {
 	defer delete(err)
 	testing.expect_value(t, err, "")
 	if testing.expect_value(t, len(out), 1) {
-		testing.expect_value(t, out[0], "Sarah <sarah@example.com>")
+		testing.expect_value(t, out[0], "sarah@example.com")
 	}
 }

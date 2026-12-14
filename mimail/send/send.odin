@@ -125,9 +125,9 @@ Postmark_Attachment :: struct {
 
 Postmark_Request :: struct {
 	From:        string                `json:"From"`,
-	To:          []string              `json:"To"`,
-	Cc:          []string              `json:"Cc,omitempty"`,
-	Bcc:         []string              `json:"Bcc,omitempty"`,
+	To:          string                `json:"To"`,
+	Cc:          string                `json:"Cc,omitempty"`,
+	Bcc:         string                `json:"Bcc,omitempty"`,
 	Subject:     string                `json:"Subject"`,
 	TextBody:    string                `json:"TextBody,omitempty"`,
 	HtmlBody:    string                `json:"HtmlBody,omitempty"`,
@@ -162,12 +162,18 @@ Postmark_Adapter :: proc(req: Send_Request) -> Send_Result {
 	}
 
 	from := req.identity_address
-	if len(req.identity_name) > 0 && len(from) > 0 do from = fmt.tprintf("%s <%s>", req.identity_name, from)
+	if len(req.identity_name) > 0 && len(from) > 0 do from = fmt.tprintf("%s %s", req.identity_name, from)
+	to_line := strings.join(to, ", ")
+	defer delete(to_line)
+	cc_line := strings.join(cc, ", ")
+	defer delete(cc_line)
+	bcc_line := strings.join(bcc, ", ")
+	defer delete(bcc_line)
 	request := Postmark_Request{
 		From = from,
-		To = to,
-		Cc = cc,
-		Bcc = bcc,
+		To = to_line,
+		Cc = cc_line,
+		Bcc = bcc_line,
 		Subject = req.subject,
 		TextBody = req.body_text,
 		HtmlBody = req.body_html,
@@ -275,13 +281,8 @@ addresses_from_json :: proc(body: string) -> (out: []string, err: string) {
 		obj, oo := item.(json.Object)
 		if !oo do continue
 		address, _ := obj["address"].(json.String)
-		name, _ := obj["name"].(json.String)
 		if len(address) == 0 do continue
-		if len(name) > 0 {
-			append(&result, fmt.aprintf("%s <%s>", string(name), string(address)))
-		} else {
-			append(&result, strings.clone(string(address)))
-		}
+		append(&result, strings.clone(string(address)))
 	}
 	return result[:], ""
 }
