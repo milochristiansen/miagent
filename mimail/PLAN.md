@@ -1282,6 +1282,7 @@ Undo is a first-class action: archive, trash, label, and priority changes all sh
 - **Server** = one mail transport/Maildir host. MiMail has one server, described once at the top of `accounts.json`; it is not repeated per inbox.
 - **Account** = one inbox/address/domain and its Maildir/archive paths on that server.
 - **Identity** = a send-as address belonging to an account/inbox. An account may have several aliases; identities are not server-scoped.
+- Inboxes are presented together in a unified view by default. Sending is opt-in per inbox via `send` and/or an explicit `identities` list.
 - Threads are scoped per account. Cross-account linking is opt-in and only when Message-ID matches exactly.
 - Daily brief spans all accounts by default; filterable per account. Notifications respect per-account thresholds and quiet hours.
 - Per-account colour dot is used in the sidebar, message rows, and day panel.

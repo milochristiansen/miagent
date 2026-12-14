@@ -1,18 +1,53 @@
 {
+  "server": {
+    "source": "ssh",
+    "ssh_host": "ssh.rsnotifier.com",
+    "ssh_user": "mimail"
+  },
   "accounts": [
     {
+      "id": "milo",
       "address": "milo@rsnotifier.com",
       "display_name": "Milo",
       "domain": "rsnotifier.com",
       "color": "#81a2be",
-      "source": "ssh",
-      "ssh_host": "ssh.rsnotifier.com",
-      "ssh_user": "mimail",
       "inbox_path": "/srv/newvps/data/mail/mail-data/rsnotifier.com/milo",
       "archive_path": "/srv/mail-archive/rsnotifier.com/milo",
       "scan": ["new", "cur"],
       "archive_max_bytes": 42949672960,
-      "archive_min_free_bytes": 10737418240
+      "archive_min_free_bytes": 10737418240,
+      "send": true,
+      "identities": [
+        { "address": "milo@rsnotifier.com", "display_name": "Milo" },
+        { "address": "hello@rsnotifier.com", "display_name": "Milo" }
+      ]
+    },
+    {
+      "id": "support",
+      "address": "support@rsnotifier.com",
+      "display_name": "RSN Support",
+      "domain": "rsnotifier.com",
+      "color": "#b294bb",
+      "inbox_path": "/srv/newvps/data/mail/mail-data/rsnotifier.com/support",
+      "archive_path": "/srv/mail-archive/rsnotifier.com/support",
+      "scan": ["new", "cur"],
+      "archive_max_bytes": 42949672960,
+      "send": true,
+      "identities": [
+        { "address": "support@rsnotifier.com", "display_name": "RSN Support" }
+      ]
+    },
+    {
+      "id": "notifications",
+      "address": "notifications@rsnotifier.com",
+      "display_name": "Notifications",
+      "domain": "rsnotifier.com",
+      "color": "#8abeb7",
+      "inbox_path": "/srv/newvps/data/mail/mail-data/rsnotifier.com/notifications",
+      "archive_path": "/srv/mail-archive/rsnotifier.com/notifications",
+      "scan": ["new", "cur"],
+      "archive_max_bytes": 42949672960,
+      "send": false
     }
   ]
 }

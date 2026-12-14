@@ -1,18 +1,25 @@
 {
+  "server": {
+    "source": "ssh",
+    "ssh_host": "ssh.rsnotifier.com",
+    "ssh_user": "mimail"
+  },
   "accounts": [
     {
+      "id": "test",
       "address": "test@rsnotifier.com",
       "display_name": "Test Inbox",
       "domain": "rsnotifier.com",
       "color": "#81a2be",
-      "source": "ssh",
-      "ssh_host": "ssh.rsnotifier.com",
-      "ssh_user": "mimail",
       "inbox_path": "/srv/newvps/data/mail/mail-data/rsnotifier.com/test",
       "archive_path": "/srv/mail-archive/rsnotifier.com/test",
       "scan": ["new", "cur"],
       "archive_max_bytes": 42949672960,
-      "archive_min_free_bytes": 10737418240
+      "archive_min_free_bytes": 10737418240,
+      "send": true,
+      "identities": [
+        { "address": "test@rsnotifier.com", "display_name": "Test Inbox" }
+      ]
     }
   ]
 }

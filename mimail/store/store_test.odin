@@ -1,5 +1,6 @@
 package store
 
+import "core:fmt"
 import "core:testing"
 
 @(test)
@@ -363,5 +364,34 @@ test_attachment_rows_roundtrip :: proc(t: ^testing.T) {
 		testing.expect_value(t, rows[0].size_bytes, 5)
 		testing.expect_value(t, rows[0].blob_path, "/tmp/attachments/abc")
 		testing.expect_value(t, rows[0].content_id, "<pixel@example>")
+	}
+}
+
+@(test)
+test_unified_inbox_spans_accounts :: proc(t: ^testing.T) {
+	s, err := store_open(":memory:")
+	if !testing.expectf(t, len(err) == 0, "store_open: %s", err) do return
+	defer store_close(&s)
+	for address, i in ([]string{"one@example.com", "two@example.com"}) {
+		account, _ := store_insert_account(&s, Account_Input{
+			address = address, display_name = address, domain = "example.com",
+			color = "#81a2be", inbox_path = "/tmp/Inbox", archive_path = "/tmp/archive",
+		})
+		thread, _ := store_insert_thread(&s, Thread_Input{
+			account_id = account, subject_norm = "hello", last_message_at = i64(i + 1),
+			message_count = 1, unread_count = 0,
+		})
+		_, _, _ = store_insert_message(&s, Message_Input{
+			account_id = account, thread_id = thread, raw_sha256 = fmt.tprintf("raw-%d", i),
+			raw_path = "/tmp/raw", subject = "Hello", from_json = "[]", to_json = "[]",
+			received_at = i64(i + 1), snippet = "", body_text = "body",
+			from_text = "", to_text_ = "",
+		})
+	}
+	rows, ierr := store_inbox(&s, 0, 10)
+	defer message_rows_destroy(&rows)
+	if !testing.expectf(t, len(ierr) == 0, "inbox: %s", ierr) do return
+	if testing.expect_value(t, len(rows), 2) {
+		testing.expect(t, rows[0].account_id != rows[1].account_id)
 	}
 }

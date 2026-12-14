@@ -31,10 +31,18 @@ test_accounts_load_ssh_and_scan :: proc(t: ^testing.T) {
 	    "inbox_path": "/srv/mail/test",
 	    "archive_path": "/srv/mail-archive/test",
 	    "scan": ["new"],
+	    "send": true,
 	    "identities": [
 	      {"address": "test@rsnotifier.com", "display_name": "Test"},
 	      {"address": "alias@rsnotifier.com", "display_name": "Test Alias"}
 	    ]
+	  }, {
+	    "address": "alerts@rsnotifier.com",
+	    "display_name": "Alerts",
+	    "domain": "rsnotifier.com",
+	    "inbox_path": "/srv/mail/alerts",
+	    "archive_path": "/srv/mail-archive/alerts",
+	    "send": false
 	  }]
 	}`
 	testing.expect_value(t, os.write_entire_file(path, body), nil)
@@ -42,7 +50,7 @@ test_accounts_load_ssh_and_scan :: proc(t: ^testing.T) {
 	defer accounts_destroy(accounts)
 	defer server_destroy(&server)
 	testing.expect_value(t, err, "")
-	if !testing.expect_value(t, len(accounts), 1) do return
+	if !testing.expect_value(t, len(accounts), 2) do return
 	testing.expect_value(t, accounts[0].source, "ssh")
 	testing.expect_value(t, accounts[0].ssh_host, "ssh.rsnotifier.com")
 	testing.expect_value(t, server.ssh_host, "ssh.rsnotifier.com")
@@ -50,6 +58,9 @@ test_accounts_load_ssh_and_scan :: proc(t: ^testing.T) {
 		testing.expect_value(t, accounts[0].identities[0].address, "test@rsnotifier.com")
 		testing.expect_value(t, accounts[0].identities[1].address, "alias@rsnotifier.com")
 	}
+	testing.expect(t, accounts[0].send)
+	testing.expect(t, !accounts[1].send)
+	testing.expect_value(t, len(accounts[1].identities), 0)
 	testing.expect(t, accounts[0].scan_new)
 	testing.expect(t, !accounts[0].scan_cur)
 	testing.expect_value(t, accounts[0].archive_max_bytes, DEFAULT_ARCHIVE_MAX_BYTES)

@@ -34,13 +34,12 @@ Local fixture mode still uses `MIMAIL_MAILDIR`. Real accounts come from
 `$MIAGENT_CONFIG_DIR/mimail/accounts.json` (see `accounts.example.json`;
 `accounts.test.example.json` points at the VPS test mailbox).
 
-The Mail view now has DB-backed search, keyboard navigation, read/archive/trash
-actions, labels, and a thread panel. The Agent view has a session picker,
-structured rule/policy/test result cards, clickable source citations, a token
-budget/pause control, full-thread context, and local Reply/Forward/Compose
-drafts. Drafts have a background proofreading suggestion that the user must
-explicitly apply. Sending remains deferred. Set
-`MIMAIL_AGENT_TOKEN_BUDGET` to change the per-session token cap (default
+The Mail view shows all inboxes together by default, with an account filter in
+the footer. It has DB-backed search, keyboard navigation, read/archive/trash
+actions, labels, attachments, and a thread panel. Compose supports To/Cc/Bcc,
+send-as identities, attachments, outbox status, and proofreading. Sending goes
+through a placeholder SMTP2GO adapter until the provider contract is finalized.
+Set `MIMAIL_AGENT_TOKEN_BUDGET` to change the per-session token cap (default
 500,000).
 
 Mail keys: `j`/`k` or arrows move, `a` archives, `d` trashes, `u` toggles read,
@@ -57,15 +56,16 @@ cp mimail/accounts.example.json ~/.config/miagent/mimail/accounts.json
 make mimail && ./build/mimail
 ```
 
-`accounts.json` supports `source: "ssh"` with `ssh_host`, `ssh_user`,
-`inbox_path`, `archive_path`, scan folders, and archive caps. The key defaults
-to `$MIAGENT_CONFIG_DIR/mimail/ssh/mimail_ed25519`; set `ssh_key` only to
-override it. `ssh_config` is optional and defaults to an empty config, so the
-dedicated key is used regardless of system SSH config. SSH is
-non-interactive, uses `BatchMode`, strict host-key checking, and the dedicated
-private key. Ingest commits to SQLite first, then archives the original on the
-server and removes it from the Maildir. No local archive copy is kept for SSH
-accounts.
+`accounts.json` has one top-level `server` transport (`source`, `ssh_host`,
+`ssh_user`, optional `ssh_key`/`ssh_config`) and a list of inboxes. Each inbox
+has its own address, Maildir/archive paths, scan folders, archive caps, and
+optional `identities` for send-as aliases. Set `"send": false` to make an
+inbox receive-only. The SSH key defaults to
+`$MIAGENT_CONFIG_DIR/mimail/ssh/mimail_ed25519`; set `ssh_key` only to override
+it. SSH is non-interactive, uses `BatchMode`, strict host-key checking, and the
+dedicated private key. Ingest commits to SQLite first, then archives the
+original on the server and removes it from the Maildir. No local archive copy
+is kept for SSH accounts.
 
 ## Read this first
 

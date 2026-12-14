@@ -69,6 +69,7 @@ NAV := [?]Nav_Item{
 
 Ui_Message :: struct {
 	id:        i64,
+	account_id: i64,
 	thread_id: i64,
 	sender:    string,
 	address: string,
@@ -313,6 +314,7 @@ Mimail_App :: struct {
 	db:          store.Store,
 	store_ready: bool,
 	account_id:  i64,
+	unified:     bool,
 	search_buf:  [128]u8,
 	search_query: string,
 	search_focus: bool,
@@ -865,12 +867,13 @@ load_messages :: proc(app: ^Mimail_App) {
 
 	rows: []store.Message_Row
 	ierr: string
+	query_account := app.unified ? i64(0) : account
 	if len(app.search_query) > 0 {
 		rows, ierr = store.store_search(&app.db, app.search_query, 100)
 	} else if len(app.label_filter) > 0 {
-		rows, ierr = store.store_messages_for_label(&app.db, account, app.label_filter, 100)
+		rows, ierr = store.store_messages_for_label(&app.db, query_account, app.label_filter, 100)
 	} else {
-		rows, ierr = store.store_inbox(&app.db, account, 100)
+		rows, ierr = store.store_inbox(&app.db, query_account, 100)
 	}
 	defer store.message_rows_destroy(&rows)
 	if len(ierr) > 0 {
@@ -882,6 +885,7 @@ load_messages :: proc(app: ^Mimail_App) {
 		name, address := parse_sender(row.from_json)
 		append(&app.messages, Ui_Message{
 			id = row.id,
+			account_id = row.account_id,
 			thread_id = row.thread_id,
 			sender = name,
 			address = address,
@@ -923,16 +927,9 @@ load_labels :: proc(app: ^Mimail_App) {
 
 load_identities :: proc(app: ^Mimail_App) {
 	if app.account_id <= 0 || !app.store_ready do return
-	if app.identities_for == app.account_id && len(app.identities) > 0 do return
 	store.identity_rows_destroy(&app.identities)
 	app.identities_for = app.account_id
-	if len(app.account_address) > 0 {
-		if _, err := store.store_ensure_identity(&app.db, app.account_id, app.account_address, app.account_name); len(err) > 0 {
-			fmt.eprintln("mimail identity:", err)
-			delete(err)
-		}
-	}
-	rows, err := store.store_list_identities(&app.db, app.account_id)
+	rows, err := store.store_list_all_identities(&app.db)
 	if len(err) > 0 {
 		fmt.eprintln("mimail identities:", err)
 		delete(err)
@@ -1297,17 +1294,33 @@ draw_rail :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 	ui.panel(list, card, app.account_menu_open ? th.bg_hover : th.bg_raised, 7, th.border_soft, 1)
 	ui.dot(list, card.x + 16, card.y + 18, 4, th.green)
 	ui.text_font(list, f.ui, 12.5, card.x + 28, card.y + 10, th.fg,
-		len(app.account_address) > 0 ? app.account_address : (len(app.account_name) > 0 ? app.account_name : "No account"))
+		app.unified ? "All inboxes" : (len(app.account_address) > 0 ? app.account_address : (len(app.account_name) > 0 ? app.account_name : "No account")))
 	ui.text_font(list, f.ui, TINY_PX, card.x + 28, card.y + 29, th.fg_faint,
-		len(app.account_name) > 0 ? app.account_name : "No mail source")
+		app.unified ? fmt.tprintf("%d inbox%s together", len(app.account_choices), len(app.account_choices) == 1 ? "" : "es") : (len(app.account_name) > 0 ? app.account_name : "No mail source"))
 	if app.account_menu_open {
-		menu_h := 12 + f32(len(app.account_choices)) * 44
+		menu_h := 56 + f32(len(app.account_choices)) * 44
 		menu := ui.rect(12, card.y - menu_h - 6, RAIL_W - 24, menu_h)
 		ui.panel(list, menu, th.bg_raised, 7, th.border, 1)
 		my := menu.y + 6
+		all_item := ui.rect(menu.x + 4, my, menu.w - 8, 40)
+		if app.unified {
+			ui.panel(list, all_item, ui.alpha(th.accent, 0.14), 5)
+		} else if ui.mi_hit_hovered() {
+			ui.panel(list, all_item, th.bg_panel, 5)
+		}
+		ui.text_font(list, f.ui, 12.5, all_item.x + 10, all_item.y + 9, th.fg, "All inboxes")
+		ui.text_font(list, f.ui, TINY_PX, all_item.x + 10, all_item.y + 25, th.fg_faint,
+			fmt.tprintf("%d inbox%s", len(app.account_choices), len(app.account_choices) == 1 ? "" : "es"))
+		if ui.hit(ui.zstr("##account-all"), all_item) {
+			app.unified = true
+			app.account_menu_open = false
+			load_messages(app)
+			load_identities(app)
+		}
+		my += 44
 		for row, i in app.account_choices {
 			item := ui.rect(menu.x + 4, my, menu.w - 8, 40)
-			if app.account_id == row.id {
+			if !app.unified && app.account_id == row.id {
 				ui.panel(list, item, ui.alpha(th.accent, 0.14), 5)
 			} else if ui.mi_hit_hovered() {
 				ui.panel(list, item, th.bg_panel, 5)
@@ -1495,7 +1508,7 @@ start_reply_draft :: proc(app: ^Mimail_App, forward := false) {
 			}
 		}
 	}
-	id, err := store.store_create_draft(&app.db, app.account_id, msg.thread_id, subject, body, "user")
+	id, err := store.store_create_draft(&app.db, msg.account_id, msg.thread_id, subject, body, "user")
 	if len(err) > 0 {
 		fmt.eprintln("mimail draft:", err)
 		delete(err)
@@ -1649,6 +1662,11 @@ compose_send :: proc(app: ^Mimail_App) {
 	delete(result.provider_id)
 }
 
+account_address_by_id :: proc(app: ^Mimail_App, id: i64) -> string {
+	for row in app.account_choices do if row.id == id do return row.address
+	return ""
+}
+
 draw_message_list :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 	th := app.th
 	f := app.f
@@ -1739,7 +1757,12 @@ draw_message_list :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 			ui.dot(list, row.x + LIST_W - tw - 28, row.y + 19, 3.2, priority_color(th, msg.priority))
 		}
 		ui.text_font(list, f.ui, 12.5, row.x + 18, row.y + 34, msg.unread ? th.fg : th.fg_dim, msg.subject)
-		ui.text_elided(list, f.ui, 11.5, row.x + 18, row.y + 53, LIST_W - 36, th.fg_faint, msg.snippet)
+		snippet := msg.snippet
+		if app.unified {
+			account := account_address_by_id(app, msg.account_id)
+			if len(account) > 0 do snippet = fmt.tprintf("%s  ·  %s", account, msg.snippet)
+		}
+		ui.text_elided(list, f.ui, 11.5, row.x + 18, row.y + 53, LIST_W - 36, th.fg_faint, snippet)
 		ui.rule(list, row.x + 18, row.x + LIST_W - 18, row.y + 85, th.border_soft)
 		y += 86
 	}
@@ -2458,8 +2481,10 @@ ask_agent :: proc(app: ^Mimail_App, prompt: string, keep_message_context := true
 }
 
 agent_context_json :: proc(app: ^Mimail_App) -> string {
+	account_id := app.account_id
+	if app.unified && app.selected >= 0 && app.selected < len(app.messages) do account_id = app.messages[app.selected].account_id
 	obj := make(json.Object)
-	obj_set_json(&obj, "account_id", json.Integer(app.account_id))
+	obj_set_json(&obj, "account_id", json.Integer(account_id))
 	if len(app.agent_rule_id) > 0 {
 		obj_set_json(&obj, "rule_id", json.String(strings.clone(app.agent_rule_id)))
 		obj_set_json(&obj, "rule_name", json.String(strings.clone(app.agent_rule_name)))
@@ -2711,7 +2736,9 @@ submit_agent :: proc(app: ^Mimail_App) {
 			}
 		}
 	}
-	agent.mail_tool_state_set_store(&app.agent_tool_state, &app.db, app.account_id)
+	tool_account_id := app.account_id
+	if app.unified && app.selected >= 0 && app.selected < len(app.messages) do tool_account_id = app.messages[app.selected].account_id
+	agent.mail_tool_state_set_store(&app.agent_tool_state, &app.db, tool_account_id)
 	agent.mail_tool_state_clear(&app.agent_tool_state)
 	ctx_json := agent_context_json(app)
 	defer delete(ctx_json)
@@ -3697,6 +3724,7 @@ main :: proc() {
 		th = th,
 		f = fonts,
 		view = .Mail,
+		unified = true,
 		selected = 0,
 		agent_context_enabled = true,
 		agent_thread_context_enabled = true,
@@ -3775,6 +3803,10 @@ main :: proc() {
 						}
 					}
 					if account > 0 {
+						if _, ierr := store.store_ensure_identity(&app.db, account, address, display_name); len(ierr) > 0 {
+							fmt.eprintln("mimail identity:", ierr)
+							delete(ierr)
+						}
 						account_row, row_found, row_err := store.store_get_account(&app.db, account)
 						if len(row_err) > 0 {
 							fmt.eprintln("mimail account:", row_err)

@@ -45,6 +45,7 @@ Account_Config :: struct {
 	scan_cur:               bool,
 	archive_max_bytes:      i64,
 	archive_min_free_bytes: i64,
+	send:                   bool,
 	identities:             [dynamic]Identity_Config,
 }
 
@@ -152,6 +153,15 @@ accounts_load :: proc() -> (accounts: []Account_Config, server: Server_Config, n
 		if n := jsonutil.integer(jsonutil.get(obj, "archive_min_free_bytes")); n > 0 {
 			cfg.archive_min_free_bytes = n
 		}
+		// Sending is opt-in per inbox in new configs. Legacy configs without a
+		// send/identities field keep the old one-identity-per-inbox behavior.
+		_, has_send := obj["send"]
+		_, has_identities := obj["identities"]
+		cfg.send = true
+		if has_send || has_identities {
+			cfg.send = false
+			if sv, ok := obj["send"].(json.Boolean); ok do cfg.send = bool(sv)
+		}
 		if scan, ok := jsonutil.array(jsonutil.get(obj, "scan")); ok {
 			cfg.scan_new = false
 			cfg.scan_cur = false
@@ -187,7 +197,7 @@ accounts_load :: proc() -> (accounts: []Account_Config, server: Server_Config, n
 				}
 			}
 		}
-		if len(cfg.identities) == 0 && len(cfg.address) > 0 {
+		if len(cfg.identities) == 0 && cfg.send && len(cfg.address) > 0 {
 			append(&cfg.identities, Identity_Config{
 				address = strings.clone(cfg.address),
 				display_name = strings.clone(cfg.display_name),
