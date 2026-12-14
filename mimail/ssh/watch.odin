@@ -76,7 +76,7 @@ watch_start :: proc(c: Client, inboxes: []string) -> (watch: ^Watch, err: string
 		append(&args, fmt.aprintf("%d", c.port))
 	}
 	append(&args, fmt.aprintf("%s@%s", c.user, c.host))
-	append(&args, command)
+	append(&args, strings.clone(command))
 
 	stdout_r, stdout_w, stdout_err := os.pipe()
 	if stdout_err != nil do return {}, fmt.aprintf("watch stdout pipe: %v", stdout_err)
