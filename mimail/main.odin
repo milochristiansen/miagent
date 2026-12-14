@@ -1653,7 +1653,7 @@ compose_send :: proc(app: ^Mimail_App) {
 		}
 		app.draft_outbox_id = id
 	}
-	result, serr := send.Attempt(&app.db, id, send.Stub_Adapter)
+	result, serr := send.Attempt(&app.db, id, send.Default_Adapter)
 	load_outbox(app)
 	if len(serr) > 0 {
 		delete(app.draft_note)
@@ -1662,7 +1662,7 @@ compose_send :: proc(app: ^Mimail_App) {
 	}
 	if result.ok {
 		delete(app.draft_note)
-		app.draft_note = strings.clone("Sent (stub adapter).")
+		app.draft_note = strings.clone("Sent.")
 		app.draft_editor_open = false
 		app.draft_outbox_id = 0
 		return
@@ -2335,7 +2335,7 @@ draw_activity :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 	}
 
 	if retry_id > 0 {
-		result, err := send.Attempt(&app.db, retry_id, send.Stub_Adapter)
+		result, err := send.Attempt(&app.db, retry_id, send.Default_Adapter)
 		delete(result.provider_id)
 		delete(result.error)
 		delete(app.outbox_note)
@@ -3390,7 +3390,7 @@ draw_agent :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 		modal := ui.rect(x + (w - modal_w) * 0.5, 50, modal_w, modal_h)
 		ui.panel(list, modal, th.bg_panel, 10, th.border, 1)
 		ui.text_font(list, f.ui, 18, modal.x + 20, modal.y + 16, th.fg, "Compose")
-		ui.text_font(list, f.mono, 9.5, modal.x + 104, modal.y + 20, th.fg_faint, "SMTP2GO · stub")
+		ui.text_font(list, f.mono, 9.5, modal.x + 104, modal.y + 20, th.fg_faint, "Postmark")
 
 		identity_label := "From: (no identity)"
 		if len(app.identities) > 0 {
@@ -3572,7 +3572,7 @@ draw_settings :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 	ui.panel(list, source_card, th.bg_panel, 8, th.border_soft, 1)
 	ui.text_font(list, f.ui, 15, source_card.x + 18, source_card.y + 14, th.fg, "Mail sources")
 	ui.text_font(list, f.ui, 11.5, source_card.x + 18, source_card.y + 42, th.fg_dim,
-		fmt.tprintf("Sending: %d identity%s · SMTP2GO stub", len(app.identities), len(app.identities) == 1 ? "y" : "ies"))
+		fmt.tprintf("Sending: %d identity%s · Postmark", len(app.identities), len(app.identities) == 1 ? "y" : "ies"))
 	ui.text_font(list, f.ui, 11.5, source_card.x + 18, source_card.y + 62, th.fg_dim,
 		fmt.tprintf("%d account%s", len(app.account_choices), len(app.account_choices) == 1 ? "" : "s"))
 	if ui.button(list, ui.zstr("##settings-sync"), ui.rect(source_card.x + 18, source_card.y + 92, 130, 30),

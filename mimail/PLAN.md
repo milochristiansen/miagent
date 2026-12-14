@@ -26,7 +26,7 @@
 | Sync invariant | If a file is still in the inbox, we have not acknowledged it. Commit to the local DB first, then archive the original on the server | Crash-safe; no message is lost between download and archive |
 | Server archive | Move originals to a separate tree/volume, compress, prune by **storage cap**, not age | Backup independent of the client DB; generous retention |
 | Agent runtime | In-process Rust `psychoscript` static library + C ABI + Odin host callbacks — **validated by `spike/`** | Tight UI/API coupling, no process boundary; ~33–43 µs/run; Odin port deferred |
-| Sending | SMTP2GO v3 HTTP API; user-initiated only | Rare sends; simple, observable, no SMTP state machine |
+| Sending | Postmark `/email` HTTP API; user-initiated only | Rare sends; simple, observable, no SMTP state machine |
 | Triage rules | Stored **agent programs** with the same mail host API as the agent, plus classifier **model policies**; quick rules compile to programs | A stored rule can do anything the agent can do to mail; only the trigger differs |
 | Interactive agent | In-app **code-mode agent**: the model writes a short JS program against the mail host API; the same program can be saved as a rule | One runtime, one API, two triggers; no MCP |
 | Agent limits | No send, no permanent delete, no host shell, no credential/audit changes; every action reversible and logged | A bad rule cannot cause true damage; rule runs cannot recursively trigger rules |
@@ -141,7 +141,7 @@ This keeps the repo decision reversible and gives us a concrete list of changes 
                  │ SSH Maildir/Postfix later    │
                  └──────────────────────────────┘
 
-user ──► composer/draft ──► outbox ──HTTPS──► SMTP2GO
+user ──► composer/draft ──► outbox ──HTTPS──► Postmark
 user ──► open HTML ──► sanitised temp file ──► system browser
 ```
 
@@ -155,7 +155,7 @@ The important inversion: MiMail and MiAgent are **frontends** to one shared agen
 - **Model worker.** Batches classification, daily-brief generation, and model-policy evaluation; serialises provider calls.
 - **Agent worker.** Runs the code-mode loop: model → JS program → in-process psychoscript → host functions. All mail mutations go through the mail host layer, which enforces the capability policy. It never talks to SSH or the filesystem directly.
 - **Stored-rule worker.** Runs saved programs on ingest with the **same host API** as the agent, but a different trigger. Rule-induced mutations do not re-enter rule evaluation (otherwise a bad rule can loop); they are audited with the rule ID and run ID.
-- **Outbox worker.** Sends user-approved mail via SMTP2GO, retries, records provider IDs.
+- **Outbox worker.** Sends user-approved mail via Postmark, retries, records provider IDs.
 - **Notification worker.** D-Bus calls, dedupe, quiet hours; can run inline in the sync worker initially.
 
 SQLite in WAL mode; one writer per process with a short busy timeout. The GUI, agent, and a future CLI can coexist. Every write is a short transaction; long SSH/model/code work happens outside transactions. The code runtime is in-process but runs on the agent/rule worker, not the UI thread; host callbacks touch a thread-safe mail service and enqueue UI events.
@@ -178,12 +178,12 @@ $MIAGENT_CONFIG_DIR/mimail/data/tmp/       staging for downloads and HTML temp f
 ~/.cache/mimail/                    model cache, thumbnails
 ```
 
-Secrets (SMTP2GO API key, any passwords) live in the OS keyring via libsecret, not in these files. SSH authentication uses ssh-agent and the user's normal `~/.ssh/config`.
+Secrets (Postmark API key, any passwords) live in the MiAgent `.env`, never in these files or logs. SSH authentication uses ssh-agent and the user's normal `~/.ssh/config`.
 
 ### Shared config, separate state
 
 - **Shared:** the `~/.config/miagent/` directory, model provider/endpoint/API key reference, model names, reasoning level, and theme. MiMail reads the shared model settings and may override only mail-specific knobs.
-- **Mail-specific:** accounts, Maildir/SSH paths, archive caps, rules, policy, agent budgets, SMTP2GO identities.
+- **Mail-specific:** accounts, Maildir/SSH paths, archive caps, rules, policy, agent budgets, Postmark identities.
 - **Separate:** the SQLite mail DB, raw mail, blobs, agent sessions/transcripts, and live agent state. MiMail and MiAgent do not share sessions or a running agent process.
 
 ### Schema sketch
@@ -609,7 +609,7 @@ Both are user-initiated maintenance commands; neither is exposed to the agent.
 
 Sending is rare, so optimise for correctness and observability, not throughput. **Only the user can send.** The agent can create and revise drafts, but the send action lives in the composer/outbox path and is never exposed as an agent tool.
 
-**Use the SMTP2GO v3 HTTP API** (`POST https://api.smtp2go.com/v3/email/send`) rather than SMTP:
+**Use the Postmark `/email` HTTP API** (`POST https://api.postmarkapp.com/email`) rather than SMTP:
 
 - No SMTP state machine or MTA-queue semantics in the client.
 - Clear JSON errors and provider message IDs.
@@ -618,7 +618,7 @@ Sending is rare, so optimise for correctness and observability, not throughput. 
 
 Configuration per identity:
 
-- SMTP2GO API key, stored in the keyring, referenced by ID in `accounts.json`.
+- Postmark API token from `POSTMARK_API_KEY` in the MiAgent `.env`.
 - Verified sender address/domain. SPF, DKIM, DMARC must be set up on each domain before first send. The UI shows a “domain not verified” warning if the provider rejects it.
 - Optional reply-to and signature.
 
@@ -632,9 +632,9 @@ queued ──► sending ──► sent
 
 - Generate `Message-ID` locally (`<ulid@domain>`), set `In-Reply-To` and `References` for replies.
 - Put the message in the outbox and a local Sent view immediately, but show “Sending” until the provider accepts it; only then mark it “Sent”.
-- Idempotency: SMTP2GO does not dedupe arbitrary resends. Retry only on connection/timeout errors where the request may not have been accepted, and reconcile via the provider response/activity API where possible. Never silently resend after an ambiguous failure without asking.
-- Attachments: cap at 20 MB total in v1; warn above 10 MB. Do not base64 huge files in the UI thread.
-- Bounces/complaints: v1 surfaces provider errors; later poll the SMTP2GO activity API or accept webhooks on the mail server and sync them as system messages.
+- Idempotency: Postmark does not dedupe arbitrary resends. Retry only on connection/timeout errors where the request may not have been accepted, and reconcile via the provider response/activity API where possible. Never silently resend after an ambiguous failure without asking.
+- Attachments: Postmark caps the total message at 10 MB; encode only on the outbox worker, never in the UI thread.
+- Bounces/complaints: v1 surfaces provider errors; later poll the Postmark activity API or accept webhooks on the mail server and sync them as system messages.
 - Sent copies are stored locally by default. If the user wants them on the server, write a copy into a `Sent` Maildir that is explicitly excluded from the inbox scan to avoid an ingest loop.
 - Drafts are first-class rows (`drafts`): the agent and the user can both edit them. “Send” moves a draft into the outbox after an explicit user action.
 
@@ -1218,7 +1218,7 @@ Typography: Fira Code throughout, ligatures off for UI. Logical sizes follow MiA
 │ LABELS                          │                                               │      │
 │  Client / Finance / Ops         │  Agent: context 344 + chat                    │      │
 │                                 │                                               │      │
-│ sync status / SMTP2GO           │  Rules: 1fr + model/guardrail panel           │      │
+│ sync status / Postmark           │  Rules: 1fr + model/guardrail panel           │      │
 └─────────────────────────────────┴───────────────────────────────────────────────┴──────┘
 ```
 
@@ -1240,9 +1240,9 @@ Typography: Fira Code throughout, ligatures off for UI. Logical sizes follow MiA
 
 **Rules.** Global model policy brief, stored psychoscript programs with source/trigger/runtime/test summary/author/version, quick rules that compile to programs, model policies with examples, model settings (provider/model, batch size, confidence threshold, budget), recent decisions with reasons/confidence, correction-driven suggestions, and an audit feed. Rules show code, the same mail host API as the agent, a “Test” action, and Undo/Disable/rollback. A hard rule that can set `urgent`/`notify` gets a warning.
 
-**Compose.** Modal over the current view: identity selector, to/cc/bcc, subject, plaintext/Markdown body, attachments, recipient context (“replied 14 times, last 2h ago”), and a footer showing “Send via SMTP2GO · queued if offline”. “Check spelling & grammar” asks the agent to propose an edit; the user accepts or ignores. No rich-text editor in v1.
+**Compose.** Modal over the current view: identity selector, to/cc/bcc, subject, plaintext/Markdown body, attachments, recipient context (“replied 14 times, last 2h ago”), and a footer showing “Send via Postmark · queued if offline”. “Check spelling & grammar” asks the agent to propose an edit; the user accepts or ignores. No rich-text editor in v1.
 
-**Settings.** Accounts and Maildir paths (local fixture or SSH, with a connection test when the SSH source is enabled), sync interval, archive caps, notifications/quiet hours, model provider, SMTP2GO identities, agent limits, code-runtime limits, appearance/theme, data locations, export/backup.
+**Settings.** Accounts and Maildir paths (local fixture or SSH, with a connection test when the SSH source is enabled), sync interval, archive caps, notifications/quiet hours, model provider, Postmark identities, agent limits, code-runtime limits, appearance/theme, data locations, export/backup.
 
 The mockup in `mockup/index.html` covers Daily, Mail, Agent, Rules, and Compose. It is deliberately static: fake accounts, fake messages, and no network. Its purpose is to settle density, hierarchy, and tone before the Odin/ImGui build starts.
 
@@ -1317,7 +1317,7 @@ Privacy is not a design constraint. Integrity, send/delete control, and prompt-i
 | Compromised SSH key | Dedicated `mimail` user; `from=` restriction; optional forced-command shell wrapper; no root; revoke by removing one key |
 | Compromised server | Raw mail is untrusted input; parser fuzzing; no code execution; attachments are data |
 | Stolen laptop | Keyring for secrets; DB/blobs `0700`; rely on FDE; optional SQLCipher later |
-| SMTP2GO key leak | Keyring only; scoped key; rate limit; rotate; never log it |
+| Postmark key leak | `.env` file permissions; scoped token; rate limit; rotate; never log it |
 | Audit tampering | Append-only `agent_events`; no agent tool to edit it; exportable |
 | Log leakage | Redact tokens and credentials; bodies may be logged only with an explicit debug flag |
 | SQL injection | Prepared statements only |
@@ -1332,7 +1332,7 @@ Privacy is not a design constraint. Integrity, send/delete control, and prompt-i
 - **Agent host calls:** untrusted until validated by the mail host layer; mutation requires policy checks.
 - **Agent-written programs:** untrusted code in the psychoscript VM; only the granted host functions exist.
 - **Rust code runtime:** in-process staticlib; minimal C ABI; panic boundary; no ambient I/O; only the host callback table; a crash is contained at the ABI boundary.
-- **SMTP2GO:** trusted transport, but responses are validated.
+- **Postmark:** trusted transport, but responses are validated.
 - **Local DB:** trusted, but attachments remain quarantined until opened.
 
 ### 14.2 Hard invariants
@@ -1431,7 +1431,7 @@ Done: layout, tone, agent/code-mode boundary, server abstraction, repo home, and
 - Acceptance: user can ask about a thread, get a cited answer, inspect the code, draft a reply, and let the agent save a rule without leaving MiMail; the rule runs on ingest with the same API and can be disabled/undone.
 
 ### M7 — Sending, HTML, multi-account, polish
-- SMTP2GO outbox, retries, Sent copy, threading headers.
+- Postmark outbox, retries, Sent copy, threading headers.
 - Compose with agent proofreading; draft provenance.
 - “Open HTML” sanitised browser hand-off, `cid:` data URIs, temp cleanup.
 - Multiple accounts/domains, one server archive policy, aliases.
@@ -1670,7 +1670,7 @@ The agent program and the stored rule use the same runtime and the same mail hos
 7. Host-callback bridge spike: run a code-mode program that calls `mail.search`/`mail.draftReply` in-process against the fixture DB; audit the host calls.
 8. Model classifier call with schema validation; merge/precedence; daily brief.
 9. Extract the shared agent core + TurnView from MiAgent; Agent view; drafts; spelling/grammar diff; “Save as rule”.
-10. SMTP2GO send; sanitised HTML hand-off; multi-account; packaging.
+10. Postmark send; sanitised HTML hand-off; multi-account; packaging.
 11. `SSHMaildirSource` when the VPS/second domain exist.
 
 The two spikes worth doing before committing to the architecture are the **MIME parser** and the **psychoscript host-function bridge**. Everything else is either familiar MiAgent code or straightforward UI work.

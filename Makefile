@@ -175,7 +175,7 @@ test: all test-install $(CODE_RUNTIME_LIB) $(MIMAIL_LIB)
 	$(ODIN) test mimail/triage -extra-linker-flags:"-lsqlite3 -lcurl -lz"
 	$(ODIN) test mimail/brief -extra-linker-flags:"-lsqlite3 -lcurl -lz"
 	$(ODIN) test mimail/agent -extra-linker-flags:"-lsqlite3 -lcurl -lz -lpthread -ldl -lm"
-	$(ODIN) test mimail/send -extra-linker-flags:"-lsqlite3 -lpthread -ldl -lm"
+	$(ODIN) test mimail/send -extra-linker-flags:"-lsqlite3 -lpthread -ldl -lm -lcurl -lz"
 	$(ODIN) test mimail/htmlsafe
 	$(ODIN) test src/termark
 	$(ODIN) test src/harness -extra-linker-flags:"-lcurl -lz"

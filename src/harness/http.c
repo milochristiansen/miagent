@@ -74,10 +74,11 @@ static void mi_curl_global_init(void) {
     curl_global_init(CURL_GLOBAL_DEFAULT);
 }
 
-int mi_http_post_stream(const char *url, const char *api_key, const char *body,
-                        size_t body_len, const char *accept,
-                        mi_http_write_fn fn, void *userdata,
-                        char *errbuf, size_t errcap, volatile int *cancel) {
+static int mi_http_post_stream_internal(const char *url, const char *auth_header,
+                                        const char *auth_value, const char *body,
+                                        size_t body_len, const char *accept,
+                                        mi_http_write_fn fn, void *userdata,
+                                        char *errbuf, size_t errcap, volatile int *cancel) {
     pthread_once(&mi_curl_once, mi_curl_global_init);
 
     mi_http_ctx ctx;
@@ -101,9 +102,13 @@ int mi_http_post_stream(const char *url, const char *api_key, const char *body,
     snprintf(accept_header, sizeof(accept_header), "Accept: %s",
              (accept != NULL && accept[0] != 0) ? accept : "application/json");
     headers = curl_slist_append(headers, accept_header);
-    if (api_key != NULL && api_key[0] != 0) {
+    if (auth_header != NULL && auth_header[0] != 0 && auth_value != NULL && auth_value[0] != 0) {
         char auth[4096];
-        snprintf(auth, sizeof(auth), "Authorization: Bearer %s", api_key);
+        if (strcmp(auth_header, "Authorization") == 0) {
+            snprintf(auth, sizeof(auth), "Authorization: Bearer %s", auth_value);
+        } else {
+            snprintf(auth, sizeof(auth), "%s: %s", auth_header, auth_value);
+        }
         headers = curl_slist_append(headers, auth);
     }
 
@@ -157,9 +162,28 @@ int mi_http_post_stream(const char *url, const char *api_key, const char *body,
     }
     if (status >= 400) {
         if (ctx.errlen == 0) snprintf(errbuf, errcap, "HTTP %ld", status);
-        return 1;
+        return (int)status;
     }
     return 0;
+}
+
+int mi_http_post_stream(const char *url, const char *api_key, const char *body,
+                        size_t body_len, const char *accept,
+                        mi_http_write_fn fn, void *userdata,
+                        char *errbuf, size_t errcap, volatile int *cancel) {
+    return mi_http_post_stream_internal(url, "Authorization", api_key, body,
+                                        body_len, accept, fn, userdata,
+                                        errbuf, errcap, cancel);
+}
+
+int mi_http_post_stream_header(const char *url, const char *header_name,
+                               const char *header_value, const char *body,
+                               size_t body_len, const char *accept,
+                               mi_http_write_fn fn, void *userdata,
+                               char *errbuf, size_t errcap, volatile int *cancel) {
+    return mi_http_post_stream_internal(url, header_name, header_value, body,
+                                        body_len, accept, fn, userdata,
+                                        errbuf, errcap, cancel);
 }
 
 /* Buffered GET for small JSON documents such as the endpoint's /models list.

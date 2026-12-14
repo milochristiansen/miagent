@@ -61,7 +61,7 @@ Open MiMail with a blank compose window:
 MIMAIL_COMPOSE=1 ./build/mimail
 ```
 
-Queue and attempt a compose send through the placeholder adapter (`MIMAIL_SEND_STUB=ok` makes the stub succeed):
+Queue and attempt a compose send through Postmark (or use `MIMAIL_SEND_STUB=ok` for the dev stub):
 
 ```sh
 MIMAIL_COMPOSE=1 MIMAIL_COMPOSE_SEND=1 MIMAIL_SEND_STUB=ok ./build/mimail
@@ -238,7 +238,7 @@ mimail/           MiMail mail frontend (M1 shell) + planning handoff
   quickrule/      package `quickrule`: JSON condition/action vocabulary -> psychoscript
   notify/         package `notify`: notify-send bridge + quiet-hours policy
   config/         package `mailconfig`: config.json + accounts.json (single server, inboxes, identities)
-  send/           package `send`: outbound request/result seam + deterministic SMTP2GO stub
+  send/           package `send`: outbound request/result seam + Postmark adapter
   htmlsafe/       package `htmlsafe`: conservative HTML sanitizer + browser-handoff wrapper
   agent/          package `agent`: mail frontend tool adapter + prompt + result helpers
     tool.odin     `run_mail_program` frontend tool; runs psychoscript on the harness worker

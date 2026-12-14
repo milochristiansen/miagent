@@ -29,6 +29,19 @@ foreign harness_http {
 		errcap: uint,
 		cancel: ^i32,
 	) -> i32 ---
+	mi_http_post_stream_header :: proc(
+		url: cstring,
+		header_name: cstring,
+		header_value: cstring,
+		body: cstring,
+		body_len: uint,
+		accept: cstring,
+		fn: MI_HTTP_Write_Fn,
+		userdata: rawptr,
+		errbuf: [^]u8,
+		errcap: uint,
+		cancel: ^i32,
+	) -> i32 ---
 	mi_gzip_compress :: proc(data: rawptr, len: uint, out: ^^u8, outlen: ^uint) -> i32 ---
 	mi_gzip_decompress :: proc(data: rawptr, len: uint, out: ^^u8, outlen: ^uint) -> i32 ---
 	mi_free :: proc(p: rawptr) ---
@@ -1418,6 +1431,34 @@ Buffered_HTTP_Result :: struct {
 	status: int,
 	body:   string,
 	err:    string,
+}
+
+harness_http_post_json_header :: proc(url, header_name, header_value, body: string) -> Buffered_HTTP_Result {
+	state := HTTP_Collect_State{body = strings.builder_make()}
+	errbuf: [2048]u8
+	status := mi_http_post_stream_header(
+		cstring_copy(url),
+		cstring_copy(header_name),
+		cstring_copy(header_value),
+		cstring(raw_data(body)),
+		uint(len(body)),
+		cstring_copy("application/json"),
+		http_collect_cb,
+		&state,
+		&errbuf[0],
+		uint(len(errbuf)),
+		nil,
+	)
+	if status == 0 {
+		return Buffered_HTTP_Result{status = 0, body = strings.to_string(state.body)}
+	}
+	msg := strings.trim_space(string(cstring(&errbuf[0])))
+	if len(msg) == 0 do msg = "HTTP request failed"
+	return Buffered_HTTP_Result{
+		status = int(status),
+		body = strings.to_string(state.body),
+		err = strings.clone(msg),
+	}
 }
 
 harness_http_post_json :: proc(url, api_key, body: string) -> Buffered_HTTP_Result {

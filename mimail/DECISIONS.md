@@ -27,7 +27,7 @@ marked as an implementation choice to validate.
 | Shared config | Same `~/.config/miagent/` directory. Shared model provider/API key reference/model names/reasoning/theme. Mail-specific settings under `~/.config/miagent/mimail/`. |
 | Code-mode UX | Code is visible by default and collapsible. “Save as rule” is prominent; it attaches a trigger, not a capability reduction. |
 | MCP | Not used by MiMail. The agent is in-app. |
-| Sending | Compose, identities, outbox, retry, and HTML browser hand-off are implemented. The SMTP2GO provider adapter is a deterministic stub (`MIMAIL_SEND_STUB`) until its API contract is finalized. |
+| Sending | Compose, identities, outbox, retry, and HTML browser hand-off are implemented. Postmark is the live provider (`POSTMARK_API_KEY`); `MIMAIL_SEND_STUB` remains a deterministic dev stub. |
 | Server/identity | One server transport is configured once at the top of `accounts.json`. Accounts are inboxes on that server and are shown together in a unified inbox by default. Identities are send-as addresses under an inbox and can include aliases; `send: false` hides an inbox from the From selector. |
 
 ## Mail source and archive
@@ -45,7 +45,7 @@ marked as an implementation choice to validate.
 
 | Area | Decision |
 |---|---|
-| Sending | SMTP2GO v3 HTTP API via the existing libcurl shim, persistent outbox. Only the user can send. |
+| Sending | Postmark `/email` HTTP API via the existing libcurl shim, persistent outbox. Only the user can send. |
 | HTML | Plaintext default. “Open HTML” writes a **sanitised** temp file and opens the system browser. Remote images allowed (privacy is not a constraint); `cid:` images rewritten to `data:` URIs. Raw HTML is out of v1. No web engine in-app. |
 | Hard delete | User-only, `Settings → Maintenance → Purge local copy`, typed confirmation, no shortcut/context-menu item. The server archive copy remains until the storage policy prunes it. The agent can only trash. |
 | Trash | Reversible; never purged by the agent. |

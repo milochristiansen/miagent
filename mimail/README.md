@@ -38,7 +38,7 @@ The Mail view shows all inboxes together by default, with an account filter in
 the footer. It has DB-backed search, keyboard navigation, read/archive/trash
 actions, labels, attachments, and a thread panel. Compose supports To/Cc/Bcc,
 send-as identities, attachments, outbox status, and proofreading. Sending goes
-through a placeholder SMTP2GO adapter until the provider contract is finalized.
+through the Postmark API using `POSTMARK_API_KEY` from the MiAgent `.env`.
 Set `MIMAIL_AGENT_TOKEN_BUDGET` to change the per-session token cap (default
 500,000).
 
@@ -124,7 +124,7 @@ The screenshots were rendered with headless Chromium at 1440×900.
   unacknowledged. Crash-safe by ordering.
 - **Archive retention:** storage cap plus a free-space floor, not age. Restore
   and rebuild are maintenance commands.
-- **Sending:** SMTP2GO v3 HTTP API via the existing libcurl shim, with a
+- **Sending:** Postmark `/email` HTTP API via the existing libcurl shim, with a
   persistent outbox. **Only the user can send.**
 - **Triage:** stored **psychoscript** programs (the same mail host API as the
   agent) and natural-language **model policies**. A stored rule and an agent

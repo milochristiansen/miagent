@@ -2411,6 +2411,7 @@ Outbox_Row :: struct {
 	id:               i64,
 	identity_id:      i64,
 	identity_address: string,
+	identity_name:    string,
 	to_json:          string,
 	cc_json:          string,
 	bcc_json:         string,
@@ -2431,6 +2432,7 @@ Outbox_Row :: struct {
 
 outbox_row_destroy :: proc(row: ^Outbox_Row) {
 	delete(row.identity_address)
+	delete(row.identity_name)
 	delete(row.to_json)
 	delete(row.cc_json)
 	delete(row.bcc_json)
@@ -2486,27 +2488,29 @@ outbox_scan :: proc(stmt: Stmt, store: ^Store) -> (row: Outbox_Row, ok: bool, er
 		id = stmt_column_i64(stmt, 0),
 		identity_id = stmt_column_i64(stmt, 1),
 		identity_address = stmt_column_text(stmt, 2),
-		to_json = stmt_column_text(stmt, 3),
-		cc_json = stmt_column_text(stmt, 4),
-		bcc_json = stmt_column_text(stmt, 5),
-		subject = stmt_column_text(stmt, 6),
-		body_text = stmt_column_text(stmt, 7),
-		body_html = stmt_column_text(stmt, 8),
-		in_reply_to = stmt_column_text(stmt, 9),
-		references = stmt_column_text(stmt, 10),
-		message_id = stmt_column_text(stmt, 11),
-		attachments_json = stmt_column_text(stmt, 12),
-		status = stmt_column_text(stmt, 13),
-		attempts = int(stmt_column_i64(stmt, 14)),
-		last_error = stmt_column_text(stmt, 15),
-		provider_id = stmt_column_text(stmt, 16),
-		created_at = stmt_column_i64(stmt, 17),
-		sent_at = stmt_column_i64(stmt, 18),
+		identity_name = stmt_column_text(stmt, 3),
+		to_json = stmt_column_text(stmt, 4),
+		cc_json = stmt_column_text(stmt, 5),
+		bcc_json = stmt_column_text(stmt, 6),
+		subject = stmt_column_text(stmt, 7),
+		body_text = stmt_column_text(stmt, 8),
+		body_html = stmt_column_text(stmt, 9),
+		in_reply_to = stmt_column_text(stmt, 10),
+		references = stmt_column_text(stmt, 11),
+		message_id = stmt_column_text(stmt, 12),
+		attachments_json = stmt_column_text(stmt, 13),
+		status = stmt_column_text(stmt, 14),
+		attempts = int(stmt_column_i64(stmt, 15)),
+		last_error = stmt_column_text(stmt, 16),
+		provider_id = stmt_column_text(stmt, 17),
+		created_at = stmt_column_i64(stmt, 18),
+		sent_at = stmt_column_i64(stmt, 19),
 	}, true, ""
 }
 
 OUTBOX_SELECT :: `
-	SELECT o.id, o.identity_id, COALESCE(i.address, ''), o.to_json, o.cc_json, o.bcc_json,
+	SELECT o.id, o.identity_id, COALESCE(i.address, ''), COALESCE(i.display_name, ''),
+	       o.to_json, o.cc_json, o.bcc_json,
 	       o.subject, o.body_text, COALESCE(o.body_html, ''), COALESCE(o.in_reply_to, ''),
 	       COALESCE(o.references_, ''), o.message_id, COALESCE(o.attachments_json, ''),
 	       o.status, o.attempts, COALESCE(o.last_error, ''), COALESCE(o.provider_id, ''),
