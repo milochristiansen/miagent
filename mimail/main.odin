@@ -1490,7 +1490,6 @@ start_blank_draft :: proc(app: ^Mimail_App) {
 	load_agent_draft(app)
 	load_identities(app)
 	app.draft_editor_open = true
-	app.view = .Agent
 }
 
 start_reply_draft :: proc(app: ^Mimail_App, forward := false) {
@@ -1530,7 +1529,6 @@ start_reply_draft :: proc(app: ^Mimail_App, forward := false) {
 	load_agent_draft(app)
 	load_identities(app)
 	app.draft_editor_open = true
-	app.view = .Agent
 }
 
 compose_recipients_json :: proc(text: string) -> (out: string, err: string) {
@@ -3384,126 +3382,6 @@ draw_agent :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 		}
 	}
 
-	if app.draft_editor_open && app.agent_draft_id > 0 {
-		modal_w := min(f32(760), w - 40)
-		modal_h := min(f32(650), h - 80)
-		modal := ui.rect(x + (w - modal_w) * 0.5, 50, modal_w, modal_h)
-		ui.panel(list, modal, th.bg_panel, 10, th.border, 1)
-		ui.text_font(list, f.ui, 18, modal.x + 20, modal.y + 16, th.fg, "Compose")
-		ui.text_font(list, f.mono, 9.5, modal.x + 104, modal.y + 20, th.fg_faint, "Postmark")
-
-		identity_label := "From: (no identity)"
-		if len(app.identities) > 0 {
-			identity_index := 0
-			if app.draft_identity_id > 0 {
-				for item, idx in app.identities do if item.id == app.draft_identity_id do identity_index = idx
-			}
-			identity_label = fmt.tprintf("From: %s", app.identities[identity_index].address)
-		}
-		if ui.button(list, ui.zstr("##compose-from"), ui.rect(modal.x + 20, modal.y + 48, 260, 26), identity_label,
-			f.ui, 11, th.fg, th.bg_raised, th.bg_hover, th.bg_active, 5, th.border_soft) {
-			if len(app.identities) > 0 {
-				i := 0
-				for &item, idx in app.identities do if item.id == app.draft_identity_id do i = idx
-				app.draft_identity_id = app.identities[(i + 1) %% len(app.identities)].id
-			}
-		}
-
-		ui.text_font(list, f.ui, 10.5, modal.x + 20, modal.y + 84, th.fg_faint, "To")
-		quick_input("##compose-to", app.draft_to[:], modal.x + 76, modal.y + 78, modal.w - 96)
-		ui.text_font(list, f.ui, 10.5, modal.x + 20, modal.y + 114, th.fg_faint, "Cc")
-		quick_input("##compose-cc", app.draft_cc[:], modal.x + 76, modal.y + 108, modal.w - 96)
-		ui.text_font(list, f.ui, 10.5, modal.x + 20, modal.y + 144, th.fg_faint, "Bcc")
-		quick_input("##compose-bcc", app.draft_bcc[:], modal.x + 76, modal.y + 138, modal.w - 96)
-		ui.text_font(list, f.ui, 10.5, modal.x + 20, modal.y + 174, th.fg_faint, "Subject")
-		quick_input("##compose-subject", app.draft_subject_buf[:], modal.x + 76, modal.y + 168, modal.w - 96)
-
-		attach_y := modal.y + 202
-		cx := modal.x + 76
-		for path, i in app.draft_attachments {
-			name := os.base(path)
-			if len(name) == 0 do name = path
-			w := min(f32(200), modal.w - 240)
-			chip := ui.rect(cx, attach_y, w, 24)
-			ui.panel(list, chip, th.bg_raised, 5, th.border_soft, 1)
-			ui.text_elided(list, f.ui, 10.5, chip.x + 8, chip.y + 6, chip.w - 32, th.fg_dim, name)
-			if ui.button(list, ui.zstr(fmt.tprintf("##compose-attach-remove-%d", i)),
-				ui.rect(chip.x + chip.w - 20, chip.y + 2, 18, 20), "x", f.ui, 9,
-				th.fg_faint, th.bg_raised, th.bg_hover, th.bg_active, 3, th.border_soft) {
-				delete(path)
-				ordered_remove(&app.draft_attachments, i)
-				break
-			}
-			cx += w + 6
-			if cx + w > modal.x + modal.w - 20 do break
-		}
-		if ui.button(list, ui.zstr("##compose-attach"), ui.rect(modal.x + 20, attach_y, 50, 24), "Attach",
-			f.ui, 10, th.fg_dim, th.bg_raised, th.bg_hover, th.bg_active, 4, th.border_soft) {
-			if !mimail_file_picker_start(app, "Attach files", .Compose) {
-				delete(app.draft_note)
-				app.draft_note = strings.clone("Could not open the file picker.")
-			}
-		}
-
-		body_y := attach_y + 34
-		body_h := modal.h - (body_y - modal.y) - 58
-		ui.mi_set_cursor_screen(modal.x + 20, body_y)
-		ui.igInputTextMultiline(ui.zstr("##draft-body"), &app.draft_body[0], uint(len(app.draft_body)),
-			ui.ImVec2{modal.w - 40, body_h}, ui.ImGuiInputTextFlags(0), nil, nil)
-
-		footer_y := modal.y + modal.h - 44
-		if ui.button(list, ui.zstr("##draft-save"), ui.rect(modal.x + 20, footer_y, 100, 30), "Save", f.ui, 12,
-			th.fg, th.bg_raised, th.bg_hover, th.bg_active, 6, th.border_soft) {
-			body := quick_buf_string(app.draft_body[:])
-			subject := strings.trim_space(quick_buf_string(app.draft_subject_buf[:]))
-			if err := store.store_update_draft_content(&app.db, app.agent_draft_id, subject, body); len(err) > 0 {
-				delete(app.draft_note)
-				app.draft_note = err
-			} else {
-				delete(app.draft_subject)
-				app.draft_subject = strings.clone(subject)
-				delete(app.draft_note)
-				app.draft_note = strings.clone("Draft saved.")
-			}
-		}
-		if ui.button(list, ui.zstr("##draft-send"), ui.rect(modal.x + 128, footer_y, 90, 30), "Send", f.ui, 12,
-			th.bg, th.accent, th.accent_hi, th.accent_hi, 6) {
-			compose_send(app)
-		}
-		proof_label := app.proofread_job != nil ? "Proofreading…" : "Proofread"
-		if ui.button(list, ui.zstr("##draft-proofread"), ui.rect(modal.x + 226, footer_y, 110, 30), proof_label, f.ui, 12,
-			th.fg_dim, th.bg_raised, th.bg_hover, th.bg_active, 6, th.border_soft) {
-			start_proofread(app)
-		}
-		if ui.button(list, ui.zstr("##draft-close"), ui.rect(modal.x + modal.w - 110, footer_y, 90, 30), "Close", f.ui, 12,
-			th.fg_dim, th.bg_raised, th.bg_hover, th.bg_active, 6, th.border_soft) {
-			app.draft_editor_open = false
-		}
-		if len(app.draft_note) > 0 {
-			ui.text_elided(list, f.ui, 10.5, modal.x + 344, footer_y + 9, modal.w - 464, th.fg_dim, app.draft_note)
-		}
-	}
-
-	if app.draft_suggestion_open {
-		modal := ui.rect(x + (w - 620) * 0.5, 90, 620, 420)
-		ui.panel(list, modal, th.bg_panel, 10, th.border, 1)
-		ui.text_font(list, f.ui, 18, modal.x + 20, modal.y + 16, th.fg, "Proofread suggestion")
-		ui.mi_clip_push(list, modal.x + 20, modal.y + 66, modal.x + modal.w - 20, modal.y + modal.h - 58)
-		_ = markdown.draw_markdown(list, f.ui, f.mono, 13.5, modal.x + 20, modal.y + 66,
-			modal.w - 40, th, app.draft_suggestion, th.fg)
-		ui.mi_clip_pop(list)
-		if ui.button(list, ui.zstr("##suggest-apply"), ui.rect(modal.x + 20, modal.y + modal.h - 44, 130, 30),
-			"Apply", f.ui, 12, th.bg, th.accent, th.accent_hi, th.accent_hi, 6) {
-			quick_buf_set(app.draft_body[:], app.draft_suggestion)
-			app.draft_suggestion_open = false
-			delete(app.draft_note)
-			app.draft_note = strings.clone("Suggestion applied; save to keep it.")
-		}
-		if ui.button(list, ui.zstr("##suggest-close"), ui.rect(modal.x + 160, modal.y + modal.h - 44, 90, 30),
-			"Dismiss", f.ui, 12, th.fg_dim, th.bg_raised, th.bg_hover, th.bg_active, 6, th.border_soft) {
-			app.draft_suggestion_open = false
-		}
-	}
 
 	draw_session_picker(app, list)
 }
@@ -3614,6 +3492,155 @@ draw_settings :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 	}
 }
 
+draw_compose_overlay :: proc(app: ^Mimail_App) {
+	if !app.draft_editor_open || app.agent_draft_id <= 0 do return
+	if !ui.mi_begin_overlay("##compose-overlay", 0, 0, app.width, app.height) {
+		ui.igEnd()
+		return
+	}
+	defer ui.igEnd()
+	th := app.th
+	f := app.f
+	list := ui.igGetWindowDrawList()
+	_ = ui.hit(ui.cstr("##compose-backdrop"), ui.rect(0, 0, app.width, app.height))
+	ui.panel(list, ui.rect(0, 0, app.width, app.height), ui.rgb(0, 0, 0, 0.55), 0)
+	x := RAIL_W
+	w := app.width - x
+	h := app.height
+	modal_w := min(f32(760), w - 40)
+	modal_h := min(f32(650), h - 80)
+	modal := ui.rect(x + (w - modal_w) * 0.5, 50, modal_w, modal_h)
+	ui.panel(list, modal, th.bg_panel, 10, th.border, 1)
+	ui.text_font(list, f.ui, 18, modal.x + 20, modal.y + 16, th.fg, "Compose")
+	ui.text_font(list, f.mono, 9.5, modal.x + 104, modal.y + 20, th.fg_faint, "Postmark")
+
+	identity_label := "From: (no identity)"
+	if len(app.identities) > 0 {
+		identity_index := 0
+		if app.draft_identity_id > 0 {
+			for item, idx in app.identities do if item.id == app.draft_identity_id do identity_index = idx
+		}
+		identity_label = fmt.tprintf("From: %s", app.identities[identity_index].address)
+	}
+	if ui.button(list, ui.zstr("##compose-from"), ui.rect(modal.x + 20, modal.y + 48, 260, 26), identity_label,
+		f.ui, 11, th.fg, th.bg_raised, th.bg_hover, th.bg_active, 5, th.border_soft) {
+		if len(app.identities) > 0 {
+			i := 0
+			for &item, idx in app.identities do if item.id == app.draft_identity_id do i = idx
+			app.draft_identity_id = app.identities[(i + 1) %% len(app.identities)].id
+		}
+	}
+
+	ui.text_font(list, f.ui, 10.5, modal.x + 20, modal.y + 84, th.fg_faint, "To")
+	quick_input("##compose-to", app.draft_to[:], modal.x + 76, modal.y + 78, modal.w - 96)
+	ui.text_font(list, f.ui, 10.5, modal.x + 20, modal.y + 114, th.fg_faint, "Cc")
+	quick_input("##compose-cc", app.draft_cc[:], modal.x + 76, modal.y + 108, modal.w - 96)
+	ui.text_font(list, f.ui, 10.5, modal.x + 20, modal.y + 144, th.fg_faint, "Bcc")
+	quick_input("##compose-bcc", app.draft_bcc[:], modal.x + 76, modal.y + 138, modal.w - 96)
+	ui.text_font(list, f.ui, 10.5, modal.x + 20, modal.y + 174, th.fg_faint, "Subject")
+	quick_input("##compose-subject", app.draft_subject_buf[:], modal.x + 76, modal.y + 168, modal.w - 96)
+
+	attach_y := modal.y + 202
+	cx := modal.x + 76
+	for path, i in app.draft_attachments {
+		name := os.base(path)
+		if len(name) == 0 do name = path
+		w := min(f32(200), modal.w - 240)
+		chip := ui.rect(cx, attach_y, w, 24)
+		ui.panel(list, chip, th.bg_raised, 5, th.border_soft, 1)
+		ui.text_elided(list, f.ui, 10.5, chip.x + 8, chip.y + 6, chip.w - 32, th.fg_dim, name)
+		if ui.button(list, ui.zstr(fmt.tprintf("##compose-attach-remove-%d", i)),
+			ui.rect(chip.x + chip.w - 20, chip.y + 2, 18, 20), "x", f.ui, 9,
+			th.fg_faint, th.bg_raised, th.bg_hover, th.bg_active, 3, th.border_soft) {
+			delete(path)
+			ordered_remove(&app.draft_attachments, i)
+			break
+		}
+		cx += w + 6
+		if cx + w > modal.x + modal.w - 20 do break
+	}
+	if ui.button(list, ui.zstr("##compose-attach"), ui.rect(modal.x + 20, attach_y, 50, 24), "Attach",
+		f.ui, 10, th.fg_dim, th.bg_raised, th.bg_hover, th.bg_active, 4, th.border_soft) {
+		if !mimail_file_picker_start(app, "Attach files", .Compose) {
+			delete(app.draft_note)
+			app.draft_note = strings.clone("Could not open the file picker.")
+		}
+	}
+
+	body_y := attach_y + 34
+	body_h := modal.h - (body_y - modal.y) - 58
+	ui.mi_set_cursor_screen(modal.x + 20, body_y)
+	ui.igInputTextMultiline(ui.zstr("##draft-body"), &app.draft_body[0], uint(len(app.draft_body)),
+		ui.ImVec2{modal.w - 40, body_h}, ui.ImGuiInputTextFlags(0), nil, nil)
+
+	footer_y := modal.y + modal.h - 44
+	if ui.button(list, ui.zstr("##draft-save"), ui.rect(modal.x + 20, footer_y, 100, 30), "Save", f.ui, 12,
+		th.fg, th.bg_raised, th.bg_hover, th.bg_active, 6, th.border_soft) {
+		body := quick_buf_string(app.draft_body[:])
+		subject := strings.trim_space(quick_buf_string(app.draft_subject_buf[:]))
+		if err := store.store_update_draft_content(&app.db, app.agent_draft_id, subject, body); len(err) > 0 {
+			delete(app.draft_note)
+			app.draft_note = err
+		} else {
+			delete(app.draft_subject)
+			app.draft_subject = strings.clone(subject)
+			delete(app.draft_note)
+			app.draft_note = strings.clone("Draft saved.")
+		}
+	}
+	if ui.button(list, ui.zstr("##draft-send"), ui.rect(modal.x + 128, footer_y, 90, 30), "Send", f.ui, 12,
+		th.bg, th.accent, th.accent_hi, th.accent_hi, 6) {
+		compose_send(app)
+	}
+	proof_label := app.proofread_job != nil ? "Proofreading…" : "Proofread"
+	if ui.button(list, ui.zstr("##draft-proofread"), ui.rect(modal.x + 226, footer_y, 110, 30), proof_label, f.ui, 12,
+		th.fg_dim, th.bg_raised, th.bg_hover, th.bg_active, 6, th.border_soft) {
+		start_proofread(app)
+	}
+	if ui.button(list, ui.zstr("##draft-close"), ui.rect(modal.x + modal.w - 110, footer_y, 90, 30), "Close", f.ui, 12,
+		th.fg_dim, th.bg_raised, th.bg_hover, th.bg_active, 6, th.border_soft) {
+		app.draft_editor_open = false
+	}
+	if len(app.draft_note) > 0 {
+		ui.text_elided(list, f.ui, 10.5, modal.x + 344, footer_y + 9, modal.w - 464, th.fg_dim, app.draft_note)
+	}
+}
+
+draw_proofread_overlay :: proc(app: ^Mimail_App) {
+	if !app.draft_suggestion_open do return
+	if !ui.mi_begin_overlay("##proofread-overlay", 0, 0, app.width, app.height) {
+		ui.igEnd()
+		return
+	}
+	defer ui.igEnd()
+	th := app.th
+	f := app.f
+	list := ui.igGetWindowDrawList()
+	_ = ui.hit(ui.cstr("##proofread-backdrop"), ui.rect(0, 0, app.width, app.height))
+	ui.panel(list, ui.rect(0, 0, app.width, app.height), ui.rgb(0, 0, 0, 0.55), 0)
+	x := RAIL_W
+	w := app.width - x
+	h := app.height
+	modal := ui.rect(x + (w - 620) * 0.5, 90, 620, 420)
+	ui.panel(list, modal, th.bg_panel, 10, th.border, 1)
+	ui.text_font(list, f.ui, 18, modal.x + 20, modal.y + 16, th.fg, "Proofread suggestion")
+	ui.mi_clip_push(list, modal.x + 20, modal.y + 66, modal.x + modal.w - 20, modal.y + modal.h - 58)
+	_ = markdown.draw_markdown(list, f.ui, f.mono, 13.5, modal.x + 20, modal.y + 66,
+		modal.w - 40, th, app.draft_suggestion, th.fg)
+	ui.mi_clip_pop(list)
+	if ui.button(list, ui.zstr("##suggest-apply"), ui.rect(modal.x + 20, modal.y + modal.h - 44, 130, 30),
+		"Apply", f.ui, 12, th.bg, th.accent, th.accent_hi, th.accent_hi, 6) {
+		quick_buf_set(app.draft_body[:], app.draft_suggestion)
+		app.draft_suggestion_open = false
+		delete(app.draft_note)
+		app.draft_note = strings.clone("Suggestion applied; save to keep it.")
+	}
+	if ui.button(list, ui.zstr("##suggest-close"), ui.rect(modal.x + 160, modal.y + modal.h - 44, 90, 30),
+		"Dismiss", f.ui, 12, th.fg_dim, th.bg_raised, th.bg_hover, th.bg_active, 6, th.border_soft) {
+		app.draft_suggestion_open = false
+	}
+}
+
 draw_mimail_image_viewer :: proc(app: ^Mimail_App) {
 	v := &app.agent_image_viewer
 	if !v.open || v.asset == nil || v.asset.texture == 0 {
@@ -3714,7 +3741,6 @@ mimail_frame :: proc(app: ^Mimail_App) {
 		draw_agent(app, list)
 	}
 	draw_notifications(app, list)
-	draw_mimail_image_viewer(app)
 }
 
 notify_new_ingest :: proc(app: ^Mimail_App, before_unread: i64) {
@@ -4102,7 +4128,6 @@ main :: proc() {
 		delete(app.agent_session_title)
 		delete(app.draft_note)
 		delete(app.draft_subject)
-		delete(app.draft_created_by)
 		delete(app.draft_in_reply_to)
 		delete(app.draft_references)
 		if len(os.get_env("MIMAIL_KEEP_TEMP", context.temp_allocator)) == 0 {
@@ -4125,6 +4150,9 @@ main :: proc() {
 		app.dt = min(ui.mi_io_dt(), 0.1)
 
 		mimail_frame(&app)
+		draw_mimail_image_viewer(&app)
+		draw_compose_overlay(&app)
+		draw_proofread_overlay(&app)
 		ui.window_present(&win_state, true)
 		free_all(context.temp_allocator)
 
