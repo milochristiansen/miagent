@@ -65,7 +65,9 @@ Maildir path, scan folders, and optional `identities` for send-as aliases. Set
 it. SSH is non-interactive, uses `BatchMode`, strict host-key checking, and the
 dedicated private key. Ingest commits to SQLite first, then archives the
 original on the server and removes it from the Maildir. No local archive copy
-is kept for SSH accounts.
+is kept for SSH accounts. A persistent SSH watcher compiles a tiny embedded
+inotify helper on the server and wakes MiMail as soon as any inbox becomes
+non-empty; the normal ingest/sync path then drains it.
 
 ## Read this first
 

@@ -22,6 +22,7 @@ import ingest "./ingest"
 import mailconfig "./config"
 import rules "./rules"
 import send "./send"
+import ssh "./ssh"
 import htmlsafe "./htmlsafe"
 import notify "./notify"
 import quickrule "./quickrule"
@@ -339,6 +340,9 @@ Mimail_App :: struct {
 	settings:    Settings_Editor,
 	sync_running: bool,
 	last_auto_sync: f64,
+	server_watch: ^ssh.Watch,
+	watch_retry_at: f64,
+	watch_note: string,
 	data_dir:    string,
 	account_name: string,
 	account_address: string,
@@ -3453,6 +3457,10 @@ draw_settings :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 		fmt.tprintf("Sending: %d identity%s · Postmark", len(app.identities), len(app.identities) == 1 ? "y" : "ies"))
 	ui.text_font(list, f.ui, 11.5, source_card.x + 18, source_card.y + 62, th.fg_dim,
 		fmt.tprintf("%d account%s", len(app.account_choices), len(app.account_choices) == 1 ? "" : "s"))
+	if len(app.watch_note) > 0 {
+		ui.text_elided(list, f.ui, 10.5, source_card.x + 18, source_card.y + 78, source_card.w - 36, th.fg_faint,
+			app.watch_note)
+	}
 	if ui.button(list, ui.zstr("##settings-sync"), ui.rect(source_card.x + 18, source_card.y + 92, 130, 30),
 		"Sync now", f.ui, 12, th.fg, th.bg_raised, th.bg_hover, th.bg_active, 6, th.border_soft) {
 		if configured_accounts_ingest(app) {
@@ -3694,11 +3702,8 @@ draw_mimail_image_viewer :: proc(app: ^Mimail_App) {
 	}
 }
 
-auto_sync_tick :: proc(app: ^Mimail_App) {
-	if app.sync_running || app.mail_config.sync_minutes <= 0 || !app.store_ready do return
-	now := glfw.GetTime()
-	if now - app.last_auto_sync < f64(app.mail_config.sync_minutes) * 60.0 do return
-	app.last_auto_sync = now
+run_inbox_sync :: proc(app: ^Mimail_App) {
+	if app.sync_running || !app.store_ready do return
 	app.sync_running = true
 	_ = configured_accounts_ingest(app)
 	load_accounts(app)
@@ -3708,8 +3713,77 @@ auto_sync_tick :: proc(app: ^Mimail_App) {
 	app.sync_running = false
 }
 
+start_server_watch :: proc(app: ^Mimail_App) -> bool {
+	accounts, server, note := mailconfig.accounts_load()
+	if len(note) > 0 do delete(note)
+	defer mailconfig.accounts_destroy(accounts)
+	defer mailconfig.server_destroy(&server)
+	if len(accounts) == 0 do return false
+	source := len(server.source) > 0 ? server.source : accounts[0].source
+	if source != "ssh" do return false
+	host := len(server.ssh_host) > 0 ? server.ssh_host : accounts[0].ssh_host
+	user := len(server.ssh_user) > 0 ? server.ssh_user : accounts[0].ssh_user
+	key := len(server.ssh_key) > 0 ? server.ssh_key : accounts[0].ssh_key
+	config := len(server.ssh_config) > 0 ? server.ssh_config : accounts[0].ssh_config
+	if len(host) == 0 || len(key) == 0 do return false
+	inboxes := make([dynamic]string, 0, len(accounts))
+	defer {
+		for inbox in inboxes do delete(inbox)
+		delete(inboxes)
+	}
+	for cfg in accounts do append(&inboxes, strings.clone(cfg.inbox_path))
+	client, err := ssh.open(host, user, key, config)
+	if len(err) > 0 {
+		delete(app.watch_note)
+		app.watch_note = err
+		return false
+	}
+	defer ssh.destroy(&client)
+	watch, werr := ssh.watch_start(client, inboxes[:])
+	if len(werr) > 0 {
+		delete(app.watch_note)
+		app.watch_note = werr
+		return false
+	}
+	delete(app.watch_note)
+	app.watch_note = strings.clone("Watching inboxes")
+	app.server_watch = watch
+	return true
+}
+
+watch_tick :: proc(app: ^Mimail_App) {
+	now := glfw.GetTime()
+	if app.server_watch == nil {
+		if now < app.watch_retry_at do return
+		app.watch_retry_at = now + 15
+		_ = start_server_watch(app)
+		return
+	}
+	dirty, running, err := ssh.watch_poll(app.server_watch)
+	if len(err) > 0 {
+		delete(app.watch_note)
+		app.watch_note = err
+	}
+	if !running {
+		ssh.watch_destroy(app.server_watch)
+		app.server_watch = nil
+		app.watch_retry_at = now + 5
+		return
+	}
+	if dirty do run_inbox_sync(app)
+}
+
+auto_sync_tick :: proc(app: ^Mimail_App) {
+	if app.sync_running || app.mail_config.sync_minutes <= 0 || !app.store_ready do return
+	now := glfw.GetTime()
+	if now - app.last_auto_sync < f64(app.mail_config.sync_minutes) * 60.0 do return
+	app.last_auto_sync = now
+	run_inbox_sync(app)
+}
+
 mimail_frame :: proc(app: ^Mimail_App) {
 	auto_sync_tick(app)
+	watch_tick(app)
 	mimail_file_picker_poll(app)
 	poll_agent(app)
 	poll_proofread(app)
@@ -4104,6 +4178,8 @@ main :: proc() {
 		agent_result_clear(&app.agent_result)
 		agent_sources_clear(&app.agent_sources)
 		agent_harness_stop(&app)
+		if app.server_watch != nil do ssh.watch_destroy(app.server_watch)
+		delete(app.watch_note)
 		markdown.image_viewer_close(&app.agent_image_viewer)
 		markdown.image_cache_destroy(&app.agent_image_cache)
 		ui.sel_destroy(&app.reader_sel)
