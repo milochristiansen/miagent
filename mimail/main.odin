@@ -3502,7 +3502,6 @@ draw_compose_overlay :: proc(app: ^Mimail_App) {
 	th := app.th
 	f := app.f
 	list := ui.igGetWindowDrawList()
-	_ = ui.hit(ui.cstr("##compose-backdrop"), ui.rect(0, 0, app.width, app.height))
 	ui.panel(list, ui.rect(0, 0, app.width, app.height), ui.rgb(0, 0, 0, 0.55), 0)
 	x := RAIL_W
 	w := app.width - x
@@ -3616,7 +3615,6 @@ draw_proofread_overlay :: proc(app: ^Mimail_App) {
 	th := app.th
 	f := app.f
 	list := ui.igGetWindowDrawList()
-	_ = ui.hit(ui.cstr("##proofread-backdrop"), ui.rect(0, 0, app.width, app.height))
 	ui.panel(list, ui.rect(0, 0, app.width, app.height), ui.rgb(0, 0, 0, 0.55), 0)
 	x := RAIL_W
 	w := app.width - x
