@@ -10,7 +10,7 @@ import "core:sync"
 import "core:thread"
 import "core:time"
 
-WATCHER_SOURCE :: string(#load("watcher.c"))
+WATCHER_SOURCE :: string(#load("watcher.py"))
 
 Watch :: struct {
 	process:    os.Process,
@@ -29,17 +29,15 @@ watch_command :: proc(inboxes: []string) -> string {
 	strings.write_string(&b, `set -eu
 d=$(mktemp -d "${TMPDIR:-/tmp}/mimail-watch.XXXXXX")
 trap 'rm -rf "$d"' EXIT HUP INT TERM
-cat > "$d/watch.c" <<'MIMAIL_WATCH_SOURCE'
+cat > "$d/watch.py" <<'MIMAIL_WATCH_SOURCE'
 `)
 	strings.write_string(&b, WATCHER_SOURCE)
 	strings.write_string(&b, `
 MIMAIL_WATCH_SOURCE
-CC=cc
-command -v "$CC" >/dev/null 2>&1 || CC=gcc
-command -v "$CC" >/dev/null 2>&1 || CC=clang
-command -v "$CC" >/dev/null 2>&1 || { echo "mimail-watch: no C compiler on server" >&2; exit 127; }
-"$CC" -O2 -std=c11 -o "$d/watch" "$d/watch.c"
-"$d/watch"`)
+PY=python3
+command -v "$PY" >/dev/null 2>&1 || PY=python
+command -v "$PY" >/dev/null 2>&1 || { echo "mimail-watch: python3 is not installed on server" >&2; exit 127; }
+"$PY" "$d/watch.py"`)
 	for inbox in inboxes {
 		q := shell_quote(inbox)
 		strings.write_byte(&b, ' ')

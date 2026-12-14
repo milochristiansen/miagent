@@ -230,7 +230,7 @@ mimail/           MiMail mail frontend (M1 shell) + planning handoff
   maildir/        package `maildir`: new/cur enumeration, stat, SHA-256
   ssh/            dedicated SSH transport, remote Maildir list/fetch/archive/prune
     watch.odin     persistent SSH watcher client; embeds and compiles watcher.c
-    watcher.c      tiny inotify watcher; emits DIRTY/EMPTY only
+    watcher.py     tiny inotify watcher; emits DIRTY/EMPTY only
   source/         local/SSH mail source abstraction used by ingest
   mime/           package `mime`: tolerant headers/multipart/QP/base64/HTML-to-text + attachment parts
   ingest/         package `ingest`: Maildir -> MIME -> raw copy + attachment blobs -> SQLite -> archive
