@@ -1,6 +1,9 @@
 package main
 
+import "core:os"
+import "core:strings"
 import "core:testing"
+import store "./store"
 
 @(test)
 test_extract_agent_rule_result :: proc(t: ^testing.T) {
@@ -53,4 +56,31 @@ test_extract_agent_sources :: proc(t: ^testing.T) {
 	testing.expect_value(t, sources[0].id, i64(42))
 	testing.expect_value(t, sources[0].subject, "Invoice due")
 	testing.expect_value(t, sources[1].id, i64(43))
+}
+
+@(test)
+test_compose_recipients_json :: proc(t: ^testing.T) {
+	testing.expect_value(t, has_display_addresses(`not-an-address`), false)
+	testing.expect_value(t, has_display_addresses(`milo@northstar.dev`), true)
+}
+
+has_display_addresses :: proc(input: string) -> bool {
+	out, err := compose_recipients_json(input)
+	defer delete(out)
+	defer delete(err)
+	return len(out) > 0
+}
+
+@(test)
+test_rewrite_cid_images :: proc(t: ^testing.T) {
+	path := "/tmp/mimail-cid-test.bin"
+	defer os.remove(path)
+	if !testing.expect(t, os.write_entire_file(path, "hello") == nil) do return
+	atts := []store.Attachment_Row{{
+		filename = "pixel.png", mime = "image/png", content_id = "<pixel@example>", blob_path = path,
+	}}
+	out := rewrite_cid_images(`<p><img src="cid:pixel@example" alt="pixel"></p>`, atts)
+	defer delete(out)
+	testing.expect(t, strings.contains(out, "data:image/png;base64,aGVsbG8="))
+	testing.expect(t, !strings.contains(out, "cid:"))
 }

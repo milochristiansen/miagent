@@ -129,7 +129,7 @@ picker_worker :: proc(fp: ^Mimail_File_Picker) {
 	delete(err_buf.buf)
 }
 
-mimail_file_picker_start :: proc(app: ^Mimail_App, title: string) -> bool {
+mimail_file_picker_start :: proc(app: ^Mimail_App, title: string, target: Picker_Target) -> bool {
 	fp := &app.file_picker
 	if fp.running do return false
 	for p in fp.paths do delete(p)
@@ -139,6 +139,7 @@ mimail_file_picker_start :: proc(app: ^Mimail_App, title: string) -> bool {
 	fp.error = ""
 	fp.done = false
 	fp.cancelled = false
+	app.file_picker_target = target
 
 	stdout_r, stdout_w, stdout_err := os.pipe()
 	if stdout_err != nil do return false
@@ -205,7 +206,10 @@ mimail_file_picker_poll :: proc(app: ^Mimail_App) {
 		fp.thread = nil
 	}
 	for path in paths {
-		append(&app.agent_attachments, path)
+		switch app.file_picker_target {
+		case .Compose: append(&app.draft_attachments, path)
+		case .Agent: append(&app.agent_attachments, path)
+		}
 	}
 	if paths != nil do delete(paths)
 	if len(err) > 0 && !cancelled {

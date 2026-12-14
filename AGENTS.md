@@ -55,6 +55,18 @@ MIMAIL_SYSTEM_NOTIFY=0 ./build/mimail
 MIMAIL_QUIET_START=22:00 MIMAIL_QUIET_END=07:00 ./build/mimail
 ```
 
+Open MiMail with a blank compose window:
+
+```sh
+MIMAIL_COMPOSE=1 ./build/mimail
+```
+
+Queue and attempt a compose send through the placeholder adapter (`MIMAIL_SEND_STUB=ok` makes the stub succeed):
+
+```sh
+MIMAIL_COMPOSE=1 MIMAIL_COMPOSE_SEND=1 MIMAIL_SEND_STUB=ok ./build/mimail
+```
+
 Open MiMail on a specific view (`daily`, `mail`, `agent`, `rules`, `activity`, `settings`):
 
 ```sh
@@ -226,6 +238,8 @@ mimail/           MiMail mail frontend (M1 shell) + planning handoff
   quickrule/      package `quickrule`: JSON condition/action vocabulary -> psychoscript
   notify/         package `notify`: notify-send bridge + quiet-hours policy
   config/         package `mailconfig`: config.json + accounts.json load/save
+  send/           package `send`: outbound request/result seam + deterministic SMTP2GO stub
+  htmlsafe/       package `htmlsafe`: conservative HTML sanitizer + browser-handoff wrapper
   agent/          package `agent`: mail frontend tool adapter + prompt + result helpers
     tool.odin     `run_mail_program` frontend tool; runs psychoscript on the harness worker
     session.odin  CLI-compatible JSONL sessions + gui-sessions.json under <config>/mimail/sessions

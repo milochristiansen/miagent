@@ -27,6 +27,7 @@ test_save_and_load_config :: proc(t: ^testing.T) {
 	cfg.quiet_start = strings.clone("22:00")
 	cfg.quiet_end = strings.clone("07:00")
 	cfg.system_notifications = false
+	cfg.sync_minutes = 15
 	testing.expect_value(t, save(cfg), "")
 	destroy(&cfg)
 
@@ -36,4 +37,5 @@ test_save_and_load_config :: proc(t: ^testing.T) {
 	testing.expect(t, !loaded.system_notifications)
 	testing.expect_value(t, loaded.quiet_start, "22:00")
 	testing.expect_value(t, loaded.quiet_end, "07:00")
+	testing.expect_value(t, loaded.sync_minutes, 15)
 }

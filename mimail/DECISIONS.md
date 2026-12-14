@@ -27,6 +27,7 @@ marked as an implementation choice to validate.
 | Shared config | Same `~/.config/miagent/` directory. Shared model provider/API key reference/model names/reasoning/theme. Mail-specific settings under `~/.config/miagent/mimail/`. |
 | Code-mode UX | Code is visible by default and collapsible. “Save as rule” is prominent; it attaches a trigger, not a capability reduction. |
 | MCP | Not used by MiMail. The agent is in-app. |
+| Sending | Compose, identities, outbox, retry, and HTML browser hand-off are implemented. The SMTP2GO provider adapter is a deterministic stub (`MIMAIL_SEND_STUB`) until its API contract is finalized. |
 
 ## Mail source and archive
 

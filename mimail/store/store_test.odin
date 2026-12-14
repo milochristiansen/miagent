@@ -350,7 +350,7 @@ test_attachment_rows_roundtrip :: proc(t: ^testing.T) {
 	if !testing.expectf(t, len(merr) == 0 && inserted, "message: %s", merr) do return
 	id, aerr := store_insert_attachment(&s, Attachment_Input{
 		message_id = message, sha256 = "abc", filename = "report.pdf", mime = "application/pdf",
-		size_bytes = 5, blob_path = "/tmp/attachments/abc",
+		size_bytes = 5, blob_path = "/tmp/attachments/abc", content_id = "<pixel@example>",
 	})
 	if !testing.expectf(t, len(aerr) == 0, "insert attachment: %s", aerr) do return
 	testing.expect(t, id > 0)
@@ -362,5 +362,6 @@ test_attachment_rows_roundtrip :: proc(t: ^testing.T) {
 		testing.expect_value(t, rows[0].mime, "application/pdf")
 		testing.expect_value(t, rows[0].size_bytes, 5)
 		testing.expect_value(t, rows[0].blob_path, "/tmp/attachments/abc")
+		testing.expect_value(t, rows[0].content_id, "<pixel@example>")
 	}
 }

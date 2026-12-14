@@ -2,7 +2,7 @@
 // and can be rebuilt. See mimail/PLAN.md section 5 for the rationale.
 package store
 
-SCHEMA_VERSION :: 1
+SCHEMA_VERSION :: 7
 
 SCHEMA_V1 :: `
 PRAGMA journal_mode = WAL;
@@ -335,4 +335,14 @@ CREATE TABLE IF NOT EXISTS model_usage (
 );
 CREATE INDEX IF NOT EXISTS model_usage_at ON model_usage(at);
 PRAGMA user_version = 6;
+`
+
+// V7 stores the MIME Content-ID for inline attachments so HTML hand-off can
+// rewrite cid: image references to data URIs.
+SCHEMA_V7 :: `
+CREATE TABLE IF NOT EXISTS attachment_content_ids (
+  attachment_id INTEGER PRIMARY KEY REFERENCES attachments(id) ON DELETE CASCADE,
+  content_id    TEXT NOT NULL
+);
+PRAGMA user_version = 7;
 `

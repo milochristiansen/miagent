@@ -265,6 +265,7 @@ ingest_one :: proc(
 					size_bytes = len(part.data),
 					is_inline = part.is_inline,
 					blob_path = blob_path,
+					content_id = part.content_id,
 				}); len(aerr) > 0 {
 					warning = append_warning(warning, aerr)
 				}

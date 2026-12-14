@@ -3,6 +3,7 @@
 // Maildir source, and agent host functions land in later milestones.
 package main
 
+import "core:encoding/base64"
 import "core:encoding/json"
 import "core:fmt"
 import "core:math"
@@ -20,6 +21,8 @@ import brief "./brief"
 import ingest "./ingest"
 import mailconfig "./config"
 import rules "./rules"
+import send "./send"
+import htmlsafe "./htmlsafe"
 import notify "./notify"
 import quickrule "./quickrule"
 import store "./store"
@@ -35,6 +38,11 @@ UI_PX :: f32(15.0)
 SMALL_PX :: f32(12.0)
 TINY_PX :: f32(10.5)
 MONO_PX :: f32(14.0)
+
+Picker_Target :: enum {
+	Agent,
+	Compose,
+}
 
 View :: enum {
 	Daily,
@@ -72,6 +80,7 @@ Ui_Message :: struct {
 	priority: string,
 	priority_source: string,
 	priority_reason: string,
+	has_html: bool,
 }
 
 Quick_Condition :: struct {
@@ -274,6 +283,7 @@ Settings_Editor :: struct {
 	system_notifications: bool,
 	quiet_start:          [16]u8,
 	quiet_end:            [16]u8,
+	sync_minutes:         int,
 	note:                 string,
 }
 
@@ -325,6 +335,8 @@ Mimail_App :: struct {
 	notifications: []store.Notification_Row,
 	mail_config: mailconfig.Mail_Config,
 	settings:    Settings_Editor,
+	sync_running: bool,
+	last_auto_sync: f64,
 	data_dir:    string,
 	account_name: string,
 	account_address: string,
@@ -340,6 +352,7 @@ Mimail_App :: struct {
 	agent_input_focus: bool,
 	agent_attachments: [dynamic]string,
 	file_picker: Mimail_File_Picker,
+	file_picker_target: Picker_Target,
 	agent_note:  string,
 	agent_session_path: string,
 	agent_session_title: string,
@@ -368,6 +381,18 @@ Mimail_App :: struct {
 	draft_created_by: string,
 	draft_body: [4096]u8,
 	draft_note: string,
+	draft_to: [512]u8,
+	draft_cc: [512]u8,
+	draft_bcc: [512]u8,
+	draft_identity_id: i64,
+	draft_attachments: [dynamic]string,
+	draft_outbox_id: i64,
+	draft_in_reply_to: string,
+	draft_references: string,
+	identities: []store.Identity_Row,
+	identities_for: i64,
+	outbox: []store.Outbox_Row,
+	outbox_note: string,
 	draft_suggestion: string,
 	draft_suggestion_open: bool,
 	proofread_job: ^Proofread_Job,
@@ -727,6 +752,11 @@ load_selected_attachments :: proc(app: ^Mimail_App) {
 	if app.selected < 0 || app.selected >= len(app.messages) || app.messages[app.selected].id <= 0 {
 		app.selected_attachments_for = 0
 		store.attachment_rows_destroy(&app.selected_attachments)
+		store.identity_rows_destroy(&app.identities)
+		store.outbox_rows_destroy(&app.outbox)
+		for path in app.draft_attachments do delete(path)
+		delete(app.draft_attachments)
+		delete(app.outbox_note)
 		return
 	}
 	id := app.messages[app.selected].id
@@ -758,14 +788,14 @@ open_attachment :: proc(app: ^Mimail_App, row: store.Attachment_Row) {
 			strings.write_rune(&safe, c)
 		}
 	}
-	dir := fmt.tprintf("/tmp/mimail-attachments-%d", os.get_pid())
+	dir := fmt.aprintf("/tmp/mimail-attachments-%d", os.get_pid())
 	defer delete(dir)
 	if err := os.make_directory_all(dir); err != nil && !os.exists(dir) {
 		delete(app.agent_note)
 		app.agent_note = fmt.aprintf("Opening attachment: %v", err)
 		return
 	}
-	path := fmt.tprintf("%s/%d-%s", dir, row.id, strings.to_string(safe))
+	path := fmt.aprintf("%s/%d-%s", dir, row.id, strings.to_string(safe))
 	defer delete(path)
 	data, rerr := os.read_entire_file_from_path(row.blob_path, context.allocator)
 	if rerr != nil {
@@ -863,6 +893,7 @@ load_messages :: proc(app: ^Mimail_App) {
 			priority = strings.clone(row.priority),
 			priority_source = strings.clone(row.priority_source),
 			priority_reason = strings.clone(row.priority_reason),
+			has_html = row.has_html,
 		})
 	}
 	if len(app.messages) == 0 {
@@ -871,6 +902,7 @@ load_messages :: proc(app: ^Mimail_App) {
 		app.selected = clamp(app.selected, 0, len(app.messages) - 1)
 	}
 	load_selected_attachments(app)
+	load_identities(app)
 }
 
 load_labels :: proc(app: ^Mimail_App) {
@@ -887,6 +919,39 @@ load_labels :: proc(app: ^Mimail_App) {
 		return
 	}
 	app.labels = labels
+}
+
+load_identities :: proc(app: ^Mimail_App) {
+	if app.account_id <= 0 || !app.store_ready do return
+	if app.identities_for == app.account_id && len(app.identities) > 0 do return
+	store.identity_rows_destroy(&app.identities)
+	app.identities_for = app.account_id
+	if len(app.account_address) > 0 {
+		if _, err := store.store_ensure_identity(&app.db, app.account_id, app.account_address, app.account_name); len(err) > 0 {
+			fmt.eprintln("mimail identity:", err)
+			delete(err)
+		}
+	}
+	rows, err := store.store_list_identities(&app.db, app.account_id)
+	if len(err) > 0 {
+		fmt.eprintln("mimail identities:", err)
+		delete(err)
+		return
+	}
+	app.identities = rows
+	if len(rows) > 0 && app.draft_identity_id <= 0 do app.draft_identity_id = rows[0].id
+}
+
+load_outbox :: proc(app: ^Mimail_App) {
+	if !app.store_ready do return
+	rows, err := store.store_list_outbox(&app.db, 50)
+	if len(err) > 0 {
+		delete(app.outbox_note)
+		app.outbox_note = err
+		return
+	}
+	store.outbox_rows_destroy(&app.outbox)
+	app.outbox = rows
 }
 
 load_accounts :: proc(app: ^Mimail_App) {
@@ -1367,8 +1432,29 @@ handle_mail_shortcuts :: proc(app: ^Mimail_App) {
 	if ui.igIsKeyPressed_Bool(ui.KEY_U, false) do toggle_read_selected(app)
 }
 
+compose_reset :: proc(app: ^Mimail_App) {
+	delete(app.draft_subject)
+	app.draft_subject = ""
+	app.draft_subject_buf = {}
+	app.draft_body = {}
+	app.draft_to = {}
+	app.draft_cc = {}
+	app.draft_bcc = {}
+	app.draft_outbox_id = 0
+	app.draft_identity_id = 0
+	delete(app.draft_in_reply_to)
+	delete(app.draft_references)
+	app.draft_in_reply_to = ""
+	app.draft_references = ""
+	for path in app.draft_attachments do delete(path)
+	clear(&app.draft_attachments)
+	delete(app.draft_note)
+	app.draft_note = ""
+}
+
 start_blank_draft :: proc(app: ^Mimail_App) {
 	if !app.store_ready || app.account_id <= 0 do return
+	compose_reset(app)
 	id, err := store.store_create_draft(&app.db, app.account_id, 0, "", "", "user")
 	if len(err) > 0 {
 		fmt.eprintln("mimail draft:", err)
@@ -1377,6 +1463,7 @@ start_blank_draft :: proc(app: ^Mimail_App) {
 	}
 	app.agent_draft_id = id
 	load_agent_draft(app)
+	load_identities(app)
 	app.draft_editor_open = true
 	app.view = .Agent
 }
@@ -1396,6 +1483,18 @@ start_reply_draft :: proc(app: ^Mimail_App, forward := false) {
 	}
 	body := fmt.tprintf("\n\n---------- Original message ----------\nFrom: %s <%s>\nSubject: %s\n\n%s",
 		msg.sender, msg.address, msg.subject, msg.body)
+	compose_reset(app)
+	quick_buf_set(app.draft_to[:], forward ? "" : msg.address)
+	if !forward {
+		if parent, found, perr := store.store_get_message(&app.db, msg.id); len(perr) == 0 && found {
+			defer store.message_detail_destroy(&parent)
+			app.draft_in_reply_to = strings.clone(parent.message_id)
+			refs := strings.trim_space(parent.references)
+			if len(parent.message_id) > 0 {
+				app.draft_references = len(refs) > 0 ? fmt.aprintf("%s %s", refs, parent.message_id) : strings.clone(parent.message_id)
+			}
+		}
+	}
 	id, err := store.store_create_draft(&app.db, app.account_id, msg.thread_id, subject, body, "user")
 	if len(err) > 0 {
 		fmt.eprintln("mimail draft:", err)
@@ -1404,8 +1503,150 @@ start_reply_draft :: proc(app: ^Mimail_App, forward := false) {
 	}
 	app.agent_draft_id = id
 	load_agent_draft(app)
+	load_identities(app)
 	app.draft_editor_open = true
 	app.view = .Agent
+}
+
+compose_recipients_json :: proc(text: string) -> (out: string, err: string) {
+	normalized, normalized_allocated := strings.replace_all(text, ";", ",")
+	defer if normalized_allocated do delete(normalized)
+	parts := strings.split(normalized, ",")
+	defer delete(parts)
+	arr := make(json.Array, 0, len(parts))
+	for part in parts {
+		address := strings.trim_space(part)
+		if len(address) == 0 do continue
+		if !strings.contains(address, "@") {
+			for item in arr do json.destroy_value(item)
+			delete(arr)
+			return "", fmt.aprintf("invalid recipient: %s", address)
+		}
+		item := make(json.Object)
+		obj_set_json(&item, "name", json.String(""))
+		obj_set_json(&item, "address", json.String(strings.clone(address)))
+		append(&arr, item)
+	}
+	if len(arr) == 0 {
+		delete(arr)
+		return "", "at least one recipient is required"
+	}
+	data, jerr := json.marshal(arr)
+	json.destroy_value(arr)
+	if jerr != nil do return "", "encoding recipients failed"
+	defer delete(data)
+	return strings.clone(string(data)), ""
+}
+
+compose_attachments_json :: proc(paths: []string) -> string {
+	arr := make(json.Array, 0, len(paths))
+	for path in paths do append(&arr, json.String(strings.clone(path)))
+	data, err := json.marshal(arr)
+	json.destroy_value(arr)
+	if err != nil do return strings.clone("[]")
+	defer delete(data)
+	return strings.clone(string(data))
+}
+
+compose_send :: proc(app: ^Mimail_App) {
+	if !app.store_ready || app.account_id <= 0 do return
+	to_text := strings.trim_space(quick_buf_string(app.draft_to[:]))
+	to_json, terr := compose_recipients_json(to_text)
+	if len(terr) > 0 {
+		delete(app.draft_note)
+		app.draft_note = terr
+		return
+	}
+	defer delete(to_json)
+	cc_text := strings.trim_space(quick_buf_string(app.draft_cc[:]))
+	cc_json := ""
+	if len(cc_text) == 0 {
+		cc_json = strings.clone("[]")
+	} else {
+		ccerr := ""
+		cc_json, ccerr = compose_recipients_json(cc_text)
+		if len(ccerr) > 0 {
+			delete(app.draft_note)
+			app.draft_note = ccerr
+			return
+		}
+	}
+	defer delete(cc_json)
+	bcc_text := strings.trim_space(quick_buf_string(app.draft_bcc[:]))
+	bcc_json := ""
+	if len(bcc_text) == 0 {
+		bcc_json = strings.clone("[]")
+	} else {
+		bccerr := ""
+		bcc_json, bccerr = compose_recipients_json(bcc_text)
+		if len(bccerr) > 0 {
+			delete(app.draft_note)
+			app.draft_note = bccerr
+			return
+		}
+	}
+	defer delete(bcc_json)
+	if len(app.identities) == 0 {
+		delete(app.draft_note)
+		app.draft_note = strings.clone("No sending identity is configured.")
+		return
+	}
+	identity_index := 0
+	if app.draft_identity_id > 0 {
+		for item, idx in app.identities do if item.id == app.draft_identity_id do identity_index = idx
+	}
+	identity := &app.identities[identity_index]
+	subject := strings.trim_space(quick_buf_string(app.draft_subject_buf[:]))
+	body := quick_buf_string(app.draft_body[:])
+	if err := store.store_update_draft_content(&app.db, app.agent_draft_id, subject, body); len(err) > 0 {
+		delete(app.draft_note)
+		app.draft_note = err
+		return
+	}
+	message_id := fmt.tprintf("<%d.%d@mimail.local>", time.to_unix_nanoseconds(time.now()), os.get_pid())
+	attachments_json := compose_attachments_json(app.draft_attachments[:])
+	defer delete(attachments_json)
+	id := app.draft_outbox_id
+	if id <= 0 {
+		aerr := ""
+		id, aerr = store.store_enqueue_outbox(&app.db, store.Outbox_Input{
+			identity_id = identity.id,
+			to_json = to_json,
+			cc_json = cc_json,
+			bcc_json = bcc_json,
+			subject = subject,
+			body_text = body,
+			in_reply_to = app.draft_in_reply_to,
+			references = app.draft_references,
+			message_id = message_id,
+			attachments_json = attachments_json,
+		})
+		if len(aerr) > 0 {
+			delete(app.draft_note)
+			app.draft_note = aerr
+			return
+		}
+		app.draft_outbox_id = id
+	}
+	result, serr := send.Attempt(&app.db, id, send.Stub_Adapter)
+	load_outbox(app)
+	if len(serr) > 0 {
+		delete(app.draft_note)
+		app.draft_note = serr
+		return
+	}
+	if result.ok {
+		delete(app.draft_note)
+		app.draft_note = strings.clone("Sent (stub adapter).")
+		app.draft_editor_open = false
+		app.draft_outbox_id = 0
+		return
+	}
+	delete(app.draft_note)
+	app.draft_note = strings.clone(result.error)
+	app.draft_outbox_id = 0
+	delete(result.error)
+	delete(result.provider_id)
 }
 
 draw_message_list :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
@@ -1630,6 +1871,74 @@ draw_label_menu :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 	}
 }
 
+rewrite_cid_images :: proc(html: string, atts: []store.Attachment_Row) -> string {
+	out := strings.clone(html)
+	for att in atts {
+		cid := strings.trim_space(att.content_id)
+		cid = strings.trim_prefix(cid, "<")
+		cid = strings.trim_suffix(cid, ">")
+		if len(cid) == 0 do continue
+		needle := fmt.tprintf("cid:%s", cid)
+		if !strings.contains(out, needle) do continue
+		if len(att.blob_path) == 0 || !os.exists(att.blob_path) do continue
+		data, rerr := os.read_entire_file_from_path(att.blob_path, context.allocator)
+		if rerr != nil do continue
+		encoded, eerr := base64.encode(data)
+		delete(data)
+		if eerr != nil do continue
+		defer delete(encoded)
+		mime := len(att.mime) > 0 ? att.mime : "application/octet-stream"
+		uri := fmt.aprintf("data:%s;base64,%s", mime, encoded)
+		defer delete(uri)
+		next, allocated := strings.replace_all(out, needle, uri)
+		if allocated {
+			delete(out)
+			out = next
+		}
+	}
+	return out
+}
+
+open_message_html :: proc(app: ^Mimail_App) {
+	if app.selected < 0 || app.selected >= len(app.messages) do return
+	row, found, err := store.store_get_message(&app.db, app.messages[app.selected].id)
+	if len(err) > 0 {
+		delete(app.agent_note)
+		app.agent_note = err
+		return
+	}
+	defer store.message_detail_destroy(&row)
+	if !found || !row.has_html || len(row.body_html) == 0 {
+		delete(app.agent_note)
+		app.agent_note = strings.clone("This message has no HTML part.")
+		return
+	}
+	atts, aerr := store.store_list_attachments(&app.db, row.id)
+	defer store.attachment_rows_destroy(&atts)
+	if len(aerr) > 0 do delete(aerr)
+	rewritten := rewrite_cid_images(row.body_html, atts)
+	defer delete(rewritten)
+	safe := htmlsafe.sanitize(rewritten)
+	defer delete(safe)
+	doc := htmlsafe.wrap_document(safe, row.subject)
+	defer delete(doc)
+	dir := fmt.aprintf("/tmp/mimail-html-%d", os.get_pid())
+	defer delete(dir)
+	if derr := os.make_directory_all(dir); derr != nil && !os.exists(dir) {
+		delete(app.agent_note)
+		app.agent_note = fmt.aprintf("HTML hand-off: %v", derr)
+		return
+	}
+	path := fmt.aprintf("%s/message-%d.html", dir, row.id)
+	defer delete(path)
+	if werr := os.write_entire_file(path, doc); werr != nil {
+		delete(app.agent_note)
+		app.agent_note = fmt.aprintf("HTML hand-off: %v", werr)
+		return
+	}
+	ui.mi_open_path(ui.zstr(path))
+}
+
 attachment_size :: proc(n: int) -> string {
 	if n >= 1024 * 1024 do return fmt.tprintf("%.1f MB", f32(n) / (1024.0 * 1024.0))
 	if n >= 1024 do return fmt.tprintf("%.1f KB", f32(n) / 1024.0)
@@ -1664,6 +1973,7 @@ draw_reader :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 		{"##mail-delete", "Delete"},
 		{"##mail-read", msg.unread ? "Mark read" : "Mark unread"},
 		{"##mail-labels", "Labels"},
+		{"##mail-html", "HTML"},
 	}
 	for tool in tools {
 		tw, _ := ui.measure(f.ui, 11.5, tool.label)
@@ -1678,6 +1988,7 @@ draw_reader :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 			case "##mail-delete": trash_selected(app); return
 			case "##mail-read": toggle_read_selected(app)
 			case "##mail-labels": app.label_menu_open = !app.label_menu_open
+			case "##mail-html": open_message_html(app)
 			case "##mail-thread": app.thread_open = !app.thread_open
 			}
 		}
@@ -1804,35 +2115,77 @@ draw_activity :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 	ui.panel(list, ui.rect(x, 0, w, h), th.bg, 0)
 	ui.text_font(list, f.ui, 24, x + 28, 20, th.fg, "Activity")
 
-	if len(app.events) == 0 {
-		ui.text_font(list, f.ui, 14, x + 28, 110, th.fg_dim, "No agent activity yet.")
-		return
-	}
-
 	undo_id: i64 = 0
+	retry_id: i64 = 0
 	y := f32(92)
-	for ev, i in app.events {
-		row := ui.rect(x + 20, y, w - 40, 62)
-		ui.panel(list, row, i == 0 ? th.bg_raised : th.bg_panel, 7, th.border_soft, 1)
-		kind_col := ev.kind == "code_run" ? th.cyan : th.fg_dim
-		ui.text_font(list, f.mono, 11, row.x + 14, row.y + 12, kind_col, ev.kind)
-		ui.text_font(list, f.ui, 12, row.x + 110, row.y + 11, th.fg,
-			len(ev.rule_id) > 0 ? ev.rule_id : (len(ev.tool) > 0 ? ev.tool : "agent"))
-		ui.text_font(list, f.ui, TINY_PX, row.x + row.w - 74, row.y + 13, th.fg_faint, format_mail_time(ev.at))
-		ui.text_elided(list, f.mono, 10.5, row.x + 14, row.y + 32, row.w - 110, th.fg_faint, ev.result_json)
-		ui.text_font(list, f.ui, TINY_PX, row.x + 14, row.y + 46, th.fg_faint,
-			fmt.tprintf("%s · %s", ev.trigger, ev.run_id))
-
-		if len(ev.undo_token) > 0 {
-			undo_rect := ui.rect(row.x + row.w - 80, row.y + 30, 66, 22)
-			if ui.button(list, ui.zstr(fmt.tprintf("##undo-%d", i)), undo_rect, "Undo", f.ui, 10.5,
-				th.fg, th.bg_raised, th.bg_hover, th.bg_active, 5, th.border_soft) {
-				undo_id = ev.id
+	if len(app.outbox) > 0 {
+		ui.text_font(list, f.mono, 10, x + 28, y, th.fg_faint, "OUTBOX")
+		y += 20
+		for row, i in app.outbox {
+			if y + 50 > h - 16 do break
+			item := ui.rect(x + 20, y, w - 40, 46)
+			ui.panel(list, item, th.bg_panel, 6, th.border_soft, 1)
+			col := row.status == "sent" ? th.green : (row.status == "failed" ? th.red : th.yellow)
+			ui.text_font(list, f.mono, 10, item.x + 12, item.y + 8, col, row.status)
+			ui.text_elided(list, f.ui, 12, item.x + 92, item.y + 7, item.w - 300, th.fg, row.subject)
+			ui.text_elided(list, f.mono, 9.5, item.x + 12, item.y + 26, item.w - 300, th.fg_faint,
+				len(row.last_error) > 0 ? row.last_error : fmt.tprintf("%s · attempts %d", row.identity_address, row.attempts))
+			if row.status != "sent" {
+				if ui.button(list, ui.zstr(fmt.tprintf("##outbox-retry-%d", i)),
+					ui.rect(item.x + item.w - 78, item.y + 10, 64, 24), "Retry", f.ui, 10,
+					th.fg, th.bg_raised, th.bg_hover, th.bg_active, 4, th.border_soft) {
+					retry_id = row.id
+				}
 			}
+			y += 54
 		}
-		y += 70
+		if len(app.outbox_note) > 0 {
+			ui.text_elided(list, f.ui, 10.5, x + 28, y, w - 56, th.fg_dim, app.outbox_note)
+			y += 20
+		}
+		y += 12
 	}
 
+	if len(app.events) == 0 {
+		if len(app.outbox) == 0 do ui.text_font(list, f.ui, 14, x + 28, 110, th.fg_dim, "No agent activity yet.")
+	} else {
+		ui.text_font(list, f.mono, 10, x + 28, y, th.fg_faint, "AGENT")
+		y += 20
+		for ev, i in app.events {
+			row := ui.rect(x + 20, y, w - 40, 62)
+			ui.panel(list, row, i == 0 ? th.bg_raised : th.bg_panel, 7, th.border_soft, 1)
+			kind_col := ev.kind == "code_run" ? th.cyan : th.fg_dim
+			ui.text_font(list, f.mono, 11, row.x + 14, row.y + 12, kind_col, ev.kind)
+			ui.text_font(list, f.ui, 12, row.x + 110, row.y + 11, th.fg,
+				len(ev.rule_id) > 0 ? ev.rule_id : (len(ev.tool) > 0 ? ev.tool : "agent"))
+			ui.text_font(list, f.ui, TINY_PX, row.x + row.w - 74, row.y + 13, th.fg_faint, format_mail_time(ev.at))
+			ui.text_elided(list, f.mono, 10.5, row.x + 14, row.y + 32, row.w - 110, th.fg_faint, ev.result_json)
+			ui.text_font(list, f.ui, TINY_PX, row.x + 14, row.y + 46, th.fg_faint,
+				fmt.tprintf("%s · %s", ev.trigger, ev.run_id))
+
+			if len(ev.undo_token) > 0 {
+				undo_rect := ui.rect(row.x + row.w - 80, row.y + 30, 66, 22)
+				if ui.button(list, ui.zstr(fmt.tprintf("##undo-%d", i)), undo_rect, "Undo", f.ui, 10.5,
+					th.fg, th.bg_raised, th.bg_hover, th.bg_active, 5, th.border_soft) {
+					undo_id = ev.id
+				}
+			}
+			y += 70
+		}
+	}
+
+	if retry_id > 0 {
+		result, err := send.Attempt(&app.db, retry_id, send.Stub_Adapter)
+		delete(result.provider_id)
+		delete(result.error)
+		delete(app.outbox_note)
+		if len(err) > 0 {
+			app.outbox_note = err
+		} else {
+			app.outbox_note = strings.clone("Retry finished.")
+		}
+		load_outbox(app)
+	}
 	if undo_id > 0 {
 		if err := rules.undo_agent_event(&app.db, undo_id); len(err) > 0 {
 			fmt.eprintln("mimail undo:", err)
@@ -2861,26 +3214,82 @@ draw_agent :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 		cancel_agent(app)
 	}
 	if composer_result.attach_clicked {
-		if !mimail_file_picker_start(app, "Attach files") {
+		if !mimail_file_picker_start(app, "Attach files", .Agent) {
 			delete(app.agent_note)
 			app.agent_note = strings.clone("Could not open the file picker.")
 		}
 	}
 
 	if app.draft_editor_open && app.agent_draft_id > 0 {
-		modal := ui.rect(x + (w - 620) * 0.5, 70, 620, 500)
+		modal_w := min(f32(760), w - 40)
+		modal_h := min(f32(650), h - 80)
+		modal := ui.rect(x + (w - modal_w) * 0.5, 50, modal_w, modal_h)
 		ui.panel(list, modal, th.bg_panel, 10, th.border, 1)
-		ui.text_font(list, f.ui, 18, modal.x + 20, modal.y + 16, th.fg, "Draft · not sent")
-		ui.text_font(list, f.ui, 12, modal.x + 20, modal.y + 76, th.fg_dim, "Subject")
-		ui.mi_set_cursor_screen(modal.x + 90, modal.y + 70)
-		ui.igSetNextItemWidth(modal.w - 110)
-		ui.igInputText(ui.zstr("##draft-subject"), &app.draft_subject_buf[0], uint(len(app.draft_subject_buf)),
-			ui.ImGuiInputTextFlags(0), nil, nil)
-		ui.mi_set_cursor_screen(modal.x + 20, modal.y + 106)
+		ui.text_font(list, f.ui, 18, modal.x + 20, modal.y + 16, th.fg, "Compose")
+		ui.text_font(list, f.mono, 9.5, modal.x + 104, modal.y + 20, th.fg_faint, "SMTP2GO · stub")
+
+		identity_label := "From: (no identity)"
+		if len(app.identities) > 0 {
+			identity_index := 0
+			if app.draft_identity_id > 0 {
+				for item, idx in app.identities do if item.id == app.draft_identity_id do identity_index = idx
+			}
+			identity_label = fmt.tprintf("From: %s", app.identities[identity_index].address)
+		}
+		if ui.button(list, ui.zstr("##compose-from"), ui.rect(modal.x + 20, modal.y + 48, 260, 26), identity_label,
+			f.ui, 11, th.fg, th.bg_raised, th.bg_hover, th.bg_active, 5, th.border_soft) {
+			if len(app.identities) > 0 {
+				i := 0
+				for &item, idx in app.identities do if item.id == app.draft_identity_id do i = idx
+				app.draft_identity_id = app.identities[(i + 1) %% len(app.identities)].id
+			}
+		}
+
+		ui.text_font(list, f.ui, 10.5, modal.x + 20, modal.y + 84, th.fg_faint, "To")
+		quick_input("##compose-to", app.draft_to[:], modal.x + 76, modal.y + 78, modal.w - 96)
+		ui.text_font(list, f.ui, 10.5, modal.x + 20, modal.y + 114, th.fg_faint, "Cc")
+		quick_input("##compose-cc", app.draft_cc[:], modal.x + 76, modal.y + 108, modal.w - 96)
+		ui.text_font(list, f.ui, 10.5, modal.x + 20, modal.y + 144, th.fg_faint, "Bcc")
+		quick_input("##compose-bcc", app.draft_bcc[:], modal.x + 76, modal.y + 138, modal.w - 96)
+		ui.text_font(list, f.ui, 10.5, modal.x + 20, modal.y + 174, th.fg_faint, "Subject")
+		quick_input("##compose-subject", app.draft_subject_buf[:], modal.x + 76, modal.y + 168, modal.w - 96)
+
+		attach_y := modal.y + 202
+		cx := modal.x + 76
+		for path, i in app.draft_attachments {
+			name := os.base(path)
+			if len(name) == 0 do name = path
+			w := min(f32(200), modal.w - 240)
+			chip := ui.rect(cx, attach_y, w, 24)
+			ui.panel(list, chip, th.bg_raised, 5, th.border_soft, 1)
+			ui.text_elided(list, f.ui, 10.5, chip.x + 8, chip.y + 6, chip.w - 32, th.fg_dim, name)
+			if ui.button(list, ui.zstr(fmt.tprintf("##compose-attach-remove-%d", i)),
+				ui.rect(chip.x + chip.w - 20, chip.y + 2, 18, 20), "x", f.ui, 9,
+				th.fg_faint, th.bg_raised, th.bg_hover, th.bg_active, 3, th.border_soft) {
+				delete(path)
+				ordered_remove(&app.draft_attachments, i)
+				break
+			}
+			cx += w + 6
+			if cx + w > modal.x + modal.w - 20 do break
+		}
+		if ui.button(list, ui.zstr("##compose-attach"), ui.rect(modal.x + 20, attach_y, 50, 24), "Attach",
+			f.ui, 10, th.fg_dim, th.bg_raised, th.bg_hover, th.bg_active, 4, th.border_soft) {
+			if !mimail_file_picker_start(app, "Attach files", .Compose) {
+				delete(app.draft_note)
+				app.draft_note = strings.clone("Could not open the file picker.")
+			}
+		}
+
+		body_y := attach_y + 34
+		body_h := modal.h - (body_y - modal.y) - 58
+		ui.mi_set_cursor_screen(modal.x + 20, body_y)
 		ui.igInputTextMultiline(ui.zstr("##draft-body"), &app.draft_body[0], uint(len(app.draft_body)),
-			ui.ImVec2{modal.w - 40, 310}, ui.ImGuiInputTextFlags(0), nil, nil)
-		if ui.button(list, ui.zstr("##draft-save"), ui.rect(modal.x + 20, modal.y + modal.h - 44, 120, 30), "Save draft", f.ui, 12,
-			th.bg, th.accent, th.accent_hi, th.accent_hi, 6) {
+			ui.ImVec2{modal.w - 40, body_h}, ui.ImGuiInputTextFlags(0), nil, nil)
+
+		footer_y := modal.y + modal.h - 44
+		if ui.button(list, ui.zstr("##draft-save"), ui.rect(modal.x + 20, footer_y, 100, 30), "Save", f.ui, 12,
+			th.fg, th.bg_raised, th.bg_hover, th.bg_active, 6, th.border_soft) {
 			body := quick_buf_string(app.draft_body[:])
 			subject := strings.trim_space(quick_buf_string(app.draft_subject_buf[:]))
 			if err := store.store_update_draft_content(&app.db, app.agent_draft_id, subject, body); len(err) > 0 {
@@ -2891,20 +3300,23 @@ draw_agent :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 				app.draft_subject = strings.clone(subject)
 				delete(app.draft_note)
 				app.draft_note = strings.clone("Draft saved.")
-				app.draft_editor_open = false
 			}
 		}
+		if ui.button(list, ui.zstr("##draft-send"), ui.rect(modal.x + 128, footer_y, 90, 30), "Send", f.ui, 12,
+			th.bg, th.accent, th.accent_hi, th.accent_hi, 6) {
+			compose_send(app)
+		}
 		proof_label := app.proofread_job != nil ? "Proofreading…" : "Proofread"
-		if ui.button(list, ui.zstr("##draft-proofread"), ui.rect(modal.x + 150, modal.y + modal.h - 44, 110, 30), proof_label, f.ui, 12,
+		if ui.button(list, ui.zstr("##draft-proofread"), ui.rect(modal.x + 226, footer_y, 110, 30), proof_label, f.ui, 12,
 			th.fg_dim, th.bg_raised, th.bg_hover, th.bg_active, 6, th.border_soft) {
 			start_proofread(app)
 		}
-		if ui.button(list, ui.zstr("##draft-close"), ui.rect(modal.x + 270, modal.y + modal.h - 44, 90, 30), "Close", f.ui, 12,
+		if ui.button(list, ui.zstr("##draft-close"), ui.rect(modal.x + modal.w - 110, footer_y, 90, 30), "Close", f.ui, 12,
 			th.fg_dim, th.bg_raised, th.bg_hover, th.bg_active, 6, th.border_soft) {
 			app.draft_editor_open = false
 		}
 		if len(app.draft_note) > 0 {
-			ui.text_font(list, f.ui, 11, modal.x + 372, modal.y + modal.h - 36, th.fg_dim, app.draft_note)
+			ui.text_elided(list, f.ui, 10.5, modal.x + 344, footer_y + 9, modal.w - 464, th.fg_dim, app.draft_note)
 		}
 	}
 
@@ -2953,13 +3365,29 @@ draw_settings :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 	quick_input("##set-quiet-start", q.quiet_start[:], card.x + 130, y, 120)
 	ui.text_font(list, f.ui, 12, card.x + 270, y + 5, th.fg_dim, "Quiet end")
 	quick_input("##set-quiet-end", q.quiet_end[:], card.x + 360, y, 120)
-	y += 74
+	y += 44
+	values := [?]string{"off", "5 min", "15 min", "30 min", "60 min"}
+	minutes := [?]int{0, 5, 15, 30, 60}
+	idx := 0
+	switch q.sync_minutes {
+	case 5: idx = 1
+	case 15: idx = 2
+	case 30: idx = 3
+	case 60: idx = 4
+	}
+	ui.text_font(list, f.ui, 12, card.x + 18, y + 5, th.fg_dim, "Sync every")
+	if ui.button(list, ui.zstr("##set-sync-every"), ui.rect(card.x + 130, y, 110, 26), values[idx], f.ui, 11,
+		th.fg, th.bg_raised, th.bg_hover, th.bg_active, 5, th.border_soft) {
+		q.sync_minutes = minutes[(idx + 1) %% len(minutes)]
+	}
+	y += 44
 	if ui.button(list, ui.zstr("##settings-save"), ui.rect(card.x + 18, y, 130, 30), "Save settings", f.ui, 12,
 		th.bg, th.accent, th.accent_hi, th.accent_hi, 6) {
 		cfg := mailconfig.Mail_Config{
 			system_notifications = q.system_notifications,
 			quiet_start = strings.clone(quick_buf_string(q.quiet_start[:])),
 			quiet_end = strings.clone(quick_buf_string(q.quiet_end[:])),
+			sync_minutes = q.sync_minutes,
 		}
 		if err := mailconfig.save(cfg); len(err) > 0 {
 			mailconfig.destroy(&cfg)
@@ -2979,6 +3407,8 @@ draw_settings :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 	source_card := ui.rect(x + 24, 382, min(f32(560), w - 48), 150)
 	ui.panel(list, source_card, th.bg_panel, 8, th.border_soft, 1)
 	ui.text_font(list, f.ui, 15, source_card.x + 18, source_card.y + 14, th.fg, "Mail sources")
+	ui.text_font(list, f.ui, 11.5, source_card.x + 18, source_card.y + 42, th.fg_dim,
+		fmt.tprintf("Sending: %d identity%s · SMTP2GO stub", len(app.identities), len(app.identities) == 1 ? "y" : "ies"))
 	ui.text_font(list, f.ui, 11.5, source_card.x + 18, source_card.y + 62, th.fg_dim,
 		fmt.tprintf("%d account%s", len(app.account_choices), len(app.account_choices) == 1 ? "" : "s"))
 	if ui.button(list, ui.zstr("##settings-sync"), ui.rect(source_card.x + 18, source_card.y + 92, 130, 30),
@@ -2999,6 +3429,24 @@ draw_settings :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 		path := mailconfig.accounts_path()
 		defer delete(path)
 		ui.mi_open_path(ui.zstr(path))
+	}
+	if ui.button(list, ui.zstr("##settings-data"), ui.rect(source_card.x + 318, source_card.y + 92, 130, 30),
+		"Open data folder", f.ui, 12, th.fg_dim, th.bg_panel, th.bg_hover, th.bg_active, 6, th.border_soft) {
+		ui.mi_open_path(ui.zstr(app.data_dir))
+	}
+
+	accounts_card := ui.rect(x + 24, 550, min(f32(560), w - 48), 180)
+	ui.panel(list, accounts_card, th.bg_panel, 8, th.border_soft, 1)
+	ui.text_font(list, f.ui, 15, accounts_card.x + 18, accounts_card.y + 14, th.fg, "Accounts")
+	ay := accounts_card.y + 44
+	for row, i in app.account_choices {
+		if i >= 4 || ay + 28 > accounts_card.y + accounts_card.h - 8 do break
+		col := app.account_id == row.id ? th.accent : th.fg_dim
+		ui.dot(list, accounts_card.x + 24, ay + 8, 3.5, col)
+		ui.text_elided(list, f.ui, 12, accounts_card.x + 40, ay, accounts_card.w - 190, th.fg,
+			fmt.tprintf("%s  ·  %s", row.address, row.display_name))
+		ui.text_font(list, f.mono, 9.5, accounts_card.x + accounts_card.w - 126, ay + 1, th.fg_faint, row.source)
+		ay += 28
 	}
 }
 
@@ -3057,7 +3505,22 @@ draw_mimail_image_viewer :: proc(app: ^Mimail_App) {
 	}
 }
 
+auto_sync_tick :: proc(app: ^Mimail_App) {
+	if app.sync_running || app.mail_config.sync_minutes <= 0 || !app.store_ready do return
+	now := glfw.GetTime()
+	if now - app.last_auto_sync < f64(app.mail_config.sync_minutes) * 60.0 do return
+	app.last_auto_sync = now
+	app.sync_running = true
+	_ = configured_accounts_ingest(app)
+	load_accounts(app)
+	load_messages(app)
+	load_labels(app)
+	load_notifications(app)
+	app.sync_running = false
+}
+
 mimail_frame :: proc(app: ^Mimail_App) {
+	auto_sync_tick(app)
 	mimail_file_picker_poll(app)
 	poll_agent(app)
 	poll_proofread(app)
@@ -3242,6 +3705,7 @@ main :: proc() {
 	markdown.image_cache_init(&app.agent_image_cache)
 	mail_cfg, config_note := mailconfig.load()
 	app.mail_config = mail_cfg
+	app.last_auto_sync = glfw.GetTime()
 	settings_editor_from_config(&app.settings, app.mail_config)
 	if len(config_note) > 0 {
 		fmt.eprintln("mimail config:", config_note)
@@ -3368,6 +3832,7 @@ main :: proc() {
 	load_rules(&app)
 	load_events(&app)
 	load_notifications(&app)
+	load_outbox(&app)
 	load_daily_brief(&app)
 	if len(os.get_env("MIMAIL_BRIEF", context.temp_allocator)) > 0 && app.store_ready {
 		name := len(app.account_name) > 0 ? app.account_name : "there"
@@ -3392,6 +3857,16 @@ main :: proc() {
 	if prompt := os.get_env("MIMAIL_AGENT_PROMPT", context.temp_allocator); len(prompt) > 0 {
 		app.view = .Agent
 	}
+	if len(os.get_env("MIMAIL_COMPOSE", context.temp_allocator)) > 0 && app.store_ready {
+		start_blank_draft(&app)
+		if len(os.get_env("MIMAIL_COMPOSE_SEND", context.temp_allocator)) > 0 {
+			quick_buf_set(app.draft_to[:], "sarah@example.com")
+			quick_buf_set(app.draft_subject_buf[:], "M7 compose smoke")
+			quick_buf_set(app.draft_body[:], "Hello from the compose smoke test.")
+			compose_send(&app)
+			app.view = .Activity
+		}
+	}
 	defer {
 		app_messages_destroy(&app)
 		if len(app.rules) > 0 do store.rule_rows_destroy(&app.rules)
@@ -3410,6 +3885,11 @@ main :: proc() {
 		delete(app.labels)
 		if len(app.thread_rows) > 0 do store.message_details_destroy(app.thread_rows)
 		store.attachment_rows_destroy(&app.selected_attachments)
+		store.identity_rows_destroy(&app.identities)
+		store.outbox_rows_destroy(&app.outbox)
+		for path in app.draft_attachments do delete(path)
+		delete(app.draft_attachments)
+		delete(app.outbox_note)
 		if len(app.session_choices) > 0 do agent.session_rows_destroy(&app.session_choices)
 		if len(app.account_choices) > 0 do store.account_rows_destroy(app.account_choices)
 		agent_result_clear(&app.agent_result)
@@ -3434,6 +3914,12 @@ main :: proc() {
 		delete(app.agent_session_path)
 		delete(app.agent_session_title)
 		delete(app.draft_note)
+		delete(app.draft_subject)
+		delete(app.draft_created_by)
+		delete(app.draft_in_reply_to)
+		delete(app.draft_references)
+		os.remove_all(fmt.tprintf("/tmp/mimail-html-%d", os.get_pid()))
+		os.remove_all(fmt.tprintf("/tmp/mimail-attachments-%d", os.get_pid()))
 		if app.store_ready do store.store_close(&app.db)
 	}
 

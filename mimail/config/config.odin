@@ -14,6 +14,7 @@ Mail_Config :: struct {
 	system_notifications: bool,
 	quiet_start:          string,
 	quiet_end:            string,
+	sync_minutes:         int,
 }
 
 config_dir :: proc() -> string {
@@ -50,6 +51,10 @@ load :: proc() -> (cfg: Mail_Config, note: string) {
 	if v, ok := obj["quiet_end"].(json.String); ok {
 		cfg.quiet_end = strings.clone(string(v))
 	}
+	#partial switch v in obj["sync_minutes"] {
+	case json.Integer: cfg.sync_minutes = int(v)
+	case json.Float: cfg.sync_minutes = int(v)
+	}
 	return cfg, ""
 }
 
@@ -65,6 +70,7 @@ save :: proc(cfg: Mail_Config) -> string {
 	obj[strings.clone("system_notifications")] = json.Boolean(cfg.system_notifications)
 	obj[strings.clone("quiet_start")] = json.String(strings.clone(cfg.quiet_start))
 	obj[strings.clone("quiet_end")] = json.String(strings.clone(cfg.quiet_end))
+	obj[strings.clone("sync_minutes")] = json.Integer(cfg.sync_minutes)
 	data, err := json.marshal(obj)
 	json.destroy_value(obj)
 	if err != nil do return "encoding config failed"

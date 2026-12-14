@@ -68,6 +68,7 @@ Message_Row :: struct {
 	received_at: i64,
 	snippet:     string,
 	body_text:   string,
+	has_html:    bool,
 	is_read:     bool,
 	priority:    string,
 	priority_source: string,
@@ -124,6 +125,10 @@ store_open :: proc(path: string) -> (store: Store, err: string) {
 	if e := db_exec(store.db, SCHEMA_V6); len(e) > 0 {
 		store_close(&store)
 		return {}, fmt.aprintf("applying schema v6: %s", e)
+	}
+	if e := db_exec(store.db, SCHEMA_V7); len(e) > 0 {
+		store_close(&store)
+		return {}, fmt.aprintf("applying schema v7: %s", e)
 	}
 	return store, ""
 }
@@ -313,7 +318,7 @@ store_index_message :: proc(store: ^Store, id: i64, input: Message_Input) -> str
 store_inbox :: proc(store: ^Store, account_id: i64, limit: int = 100) -> (rows: []Message_Row, err: string) {
 	stmt, prep_err := stmt_prepare(store.db, `
 		SELECT m.id, m.thread_id, m.subject, m.from_json, m.received_at, m.snippet,
-		       m.body_text, m.is_read, d.priority, d.source, d.reason
+		       m.body_text, m.has_html, m.is_read, d.priority, d.source, d.reason
 		FROM messages m
 		LEFT JOIN decisions d ON d.message_id = m.id
 		WHERE m.account_id = ? AND m.is_archived = 0 AND m.is_trashed = 0
@@ -337,10 +342,11 @@ store_inbox :: proc(store: ^Store, account_id: i64, limit: int = 100) -> (rows: 
 			received_at = stmt_column_i64(stmt, 4),
 			snippet = stmt_column_text(stmt, 5),
 			body_text = stmt_column_text(stmt, 6),
-			is_read = stmt_column_i64(stmt, 7) != 0,
-			priority = stmt_column_text(stmt, 8),
-			priority_source = stmt_column_text(stmt, 9),
-			priority_reason = stmt_column_text(stmt, 10),
+			has_html = stmt_column_i64(stmt, 7) != 0,
+			is_read = stmt_column_i64(stmt, 8) != 0,
+			priority = stmt_column_text(stmt, 9),
+			priority_source = stmt_column_text(stmt, 10),
+			priority_reason = stmt_column_text(stmt, 11),
 		})
 	}
 	return out[:], ""
@@ -370,7 +376,7 @@ store_search :: proc(store: ^Store, query: string, limit: int = 100) -> (rows: [
 	if len(safe) == 0 do return nil, ""
 	stmt, prep_err := stmt_prepare(store.db, `
 		SELECT m.id, m.thread_id, m.subject, m.from_json, m.received_at, m.snippet,
-		       m.body_text, m.is_read, d.priority, d.source, d.reason
+		       m.body_text, m.has_html, m.is_read, d.priority, d.source, d.reason
 		FROM message_fts f
 		JOIN messages m ON m.id = f.rowid
 		LEFT JOIN decisions d ON d.message_id = m.id
@@ -395,10 +401,11 @@ store_search :: proc(store: ^Store, query: string, limit: int = 100) -> (rows: [
 			received_at = stmt_column_i64(stmt, 4),
 			snippet = stmt_column_text(stmt, 5),
 			body_text = stmt_column_text(stmt, 6),
-			is_read = stmt_column_i64(stmt, 7) != 0,
-			priority = stmt_column_text(stmt, 8),
-			priority_source = stmt_column_text(stmt, 9),
-			priority_reason = stmt_column_text(stmt, 10),
+			has_html = stmt_column_i64(stmt, 7) != 0,
+			is_read = stmt_column_i64(stmt, 8) != 0,
+			priority = stmt_column_text(stmt, 9),
+			priority_source = stmt_column_text(stmt, 10),
+			priority_reason = stmt_column_text(stmt, 11),
 		})
 	}
 	return out[:], ""
@@ -407,7 +414,7 @@ store_search :: proc(store: ^Store, query: string, limit: int = 100) -> (rows: [
 store_messages_for_label :: proc(store: ^Store, account_id: i64, label: string, limit: int = 100) -> (rows: []Message_Row, err: string) {
 	stmt, prep_err := stmt_prepare(store.db, `
 		SELECT m.id, m.thread_id, m.subject, m.from_json, m.received_at, m.snippet,
-		       m.body_text, m.is_read, d.priority, d.source, d.reason
+		       m.body_text, m.has_html, m.is_read, d.priority, d.source, d.reason
 		FROM messages m
 		JOIN message_labels ml ON ml.message_id = m.id
 		JOIN labels l ON l.id = ml.label_id
@@ -433,10 +440,11 @@ store_messages_for_label :: proc(store: ^Store, account_id: i64, label: string, 
 			received_at = stmt_column_i64(stmt, 4),
 			snippet = stmt_column_text(stmt, 5),
 			body_text = stmt_column_text(stmt, 6),
-			is_read = stmt_column_i64(stmt, 7) != 0,
-			priority = stmt_column_text(stmt, 8),
-			priority_source = stmt_column_text(stmt, 9),
-			priority_reason = stmt_column_text(stmt, 10),
+			has_html = stmt_column_i64(stmt, 7) != 0,
+			is_read = stmt_column_i64(stmt, 8) != 0,
+			priority = stmt_column_text(stmt, 9),
+			priority_source = stmt_column_text(stmt, 10),
+			priority_reason = stmt_column_text(stmt, 11),
 		})
 	}
 	return out[:], ""
@@ -566,7 +574,8 @@ store_sync_log_start :: proc(store: ^Store, account_id: i64, started_at: i64) ->
 	stmt_bind_i64(stmt, 1, account_id)
 	stmt_bind_i64(stmt, 2, started_at)
 	if rc := stmt_step(stmt); rc != SQLITE_DONE do return 0, db_errmsg(store.db)
-	return db_last_insert_rowid(store.db), ""
+	id = db_last_insert_rowid(store.db)
+	return id, ""
 }
 
 store_sync_log_finish :: proc(store: ^Store, id: i64, listed, fetched, archived, pruned: int, error_text: string) -> string {
@@ -696,10 +705,15 @@ Message_Detail :: struct {
 	received_at:     i64,
 	snippet:         string,
 	body_text:       string,
+	body_html:       string,
+	has_html:        bool,
 	is_read:         bool,
 	is_archived:     bool,
 	is_trashed:      bool,
 	has_attachments: bool,
+	message_id:       string,
+	in_reply_to:      string,
+	references:       string,
 }
 
 message_detail_destroy :: proc(m: ^Message_Detail) {
@@ -709,14 +723,19 @@ message_detail_destroy :: proc(m: ^Message_Detail) {
 	delete(m.cc_json)
 	delete(m.snippet)
 	delete(m.body_text)
+	delete(m.body_html)
+	delete(m.message_id)
+	delete(m.in_reply_to)
+	delete(m.references)
 	m^ = {}
 }
 
 store_get_message :: proc(store: ^Store, id: i64) -> (row: Message_Detail, found: bool, err: string) {
 	stmt, prep_err := stmt_prepare(store.db, `
 		SELECT id, thread_id, account_id, subject, from_json, to_json, cc_json,
-		       received_at, snippet, body_text, is_read, is_archived, is_trashed,
-		       has_attachments
+		       received_at, snippet, body_text, COALESCE(body_html, ''), has_html,
+		       is_read, is_archived, is_trashed, has_attachments,
+		       COALESCE(message_id, ''), COALESCE(in_reply_to, ''), COALESCE(references_, '')
 		FROM messages WHERE id = ?`)
 	if len(prep_err) > 0 do return {}, false, prep_err
 	defer stmt_finalize(&stmt)
@@ -735,10 +754,15 @@ store_get_message :: proc(store: ^Store, id: i64) -> (row: Message_Detail, found
 		received_at = stmt_column_i64(stmt, 7),
 		snippet = stmt_column_text(stmt, 8),
 		body_text = stmt_column_text(stmt, 9),
-		is_read = stmt_column_i64(stmt, 10) != 0,
-		is_archived = stmt_column_i64(stmt, 11) != 0,
-		is_trashed = stmt_column_i64(stmt, 12) != 0,
-		has_attachments = stmt_column_i64(stmt, 13) != 0,
+		body_html = stmt_column_text(stmt, 10),
+		has_html = stmt_column_i64(stmt, 11) != 0,
+		is_read = stmt_column_i64(stmt, 12) != 0,
+		is_archived = stmt_column_i64(stmt, 13) != 0,
+		is_trashed = stmt_column_i64(stmt, 14) != 0,
+		has_attachments = stmt_column_i64(stmt, 15) != 0,
+		message_id = stmt_column_text(stmt, 16),
+		in_reply_to = stmt_column_text(stmt, 17),
+		references = stmt_column_text(stmt, 18),
 	}, true, ""
 }
 
@@ -2158,6 +2182,7 @@ Attachment_Input :: struct {
 	size_bytes: int,
 	is_inline:  bool,
 	blob_path:  string,
+	content_id: string,
 }
 
 Attachment_Row :: struct {
@@ -2169,6 +2194,7 @@ Attachment_Row :: struct {
 	size_bytes: int,
 	is_inline:  bool,
 	blob_path:  string,
+	content_id: string,
 }
 
 attachment_row_destroy :: proc(row: ^Attachment_Row) {
@@ -2176,6 +2202,7 @@ attachment_row_destroy :: proc(row: ^Attachment_Row) {
 	delete(row.filename)
 	delete(row.mime)
 	delete(row.blob_path)
+	delete(row.content_id)
 	row^ = {}
 }
 
@@ -2200,13 +2227,24 @@ store_insert_attachment :: proc(store: ^Store, input: Attachment_Input) -> (id: 
 	stmt_bind_i64(stmt, 6, input.is_inline ? 1 : 0)
 	stmt_bind_text(stmt, 7, input.blob_path)
 	if rc := stmt_step(stmt); rc != SQLITE_DONE do return 0, db_errmsg(store.db)
-	return db_last_insert_rowid(store.db), ""
+	id = db_last_insert_rowid(store.db)
+	if len(input.content_id) > 0 {
+		cid_stmt, cid_err := stmt_prepare(store.db, `INSERT OR REPLACE INTO attachment_content_ids (attachment_id, content_id) VALUES (?, ?)`)
+		if len(cid_err) > 0 do return id, cid_err
+		defer stmt_finalize(&cid_stmt)
+		stmt_bind_i64(cid_stmt, 1, id)
+		stmt_bind_text(cid_stmt, 2, input.content_id)
+		if rc := stmt_step(cid_stmt); rc != SQLITE_DONE do return id, db_errmsg(store.db)
+	}
+	return id, ""
 }
 
 store_list_attachments :: proc(store: ^Store, message_id: i64) -> (rows: []Attachment_Row, err: string) {
 	stmt, prep_err := stmt_prepare(store.db, `
-		SELECT id, message_id, sha256, filename, mime, size_bytes, is_inline, blob_path
-		FROM attachments WHERE message_id = ? ORDER BY id`)
+		SELECT a.id, a.message_id, a.sha256, a.filename, a.mime, a.size_bytes, a.is_inline, a.blob_path,
+		       COALESCE(c.content_id, '')
+		FROM attachments a LEFT JOIN attachment_content_ids c ON c.attachment_id = a.id
+		WHERE a.message_id = ? ORDER BY a.id`)
 	if len(prep_err) > 0 do return nil, prep_err
 	defer stmt_finalize(&stmt)
 	stmt_bind_i64(stmt, 1, message_id)
@@ -2228,7 +2266,247 @@ store_list_attachments :: proc(store: ^Store, message_id: i64) -> (rows: []Attac
 			size_bytes = int(stmt_column_i64(stmt, 5)),
 			is_inline = stmt_column_i64(stmt, 6) != 0,
 			blob_path = stmt_column_text(stmt, 7),
+			content_id = stmt_column_text(stmt, 8),
 		})
 	}
 	return out[:], ""
+}
+
+// --- identities and outbox ------------------------------------------------
+
+Identity_Row :: struct {
+	id:           i64,
+	account_id:   i64,
+	address:      string,
+	display_name: string,
+	signature_md: string,
+}
+
+identity_row_destroy :: proc(row: ^Identity_Row) {
+	delete(row.address)
+	delete(row.display_name)
+	delete(row.signature_md)
+	row^ = {}
+}
+
+identity_rows_destroy :: proc(rows: ^[]Identity_Row) {
+	for &row in rows^ do identity_row_destroy(&row)
+	delete(rows^)
+	rows^ = nil
+}
+
+store_ensure_identity :: proc(store: ^Store, account_id: i64, address, display_name: string) -> (id: i64, err: string) {
+	stmt, prep_err := stmt_prepare(store.db, `
+		SELECT id FROM identities WHERE account_id = ? AND address = ? LIMIT 1`)
+	if len(prep_err) > 0 do return 0, prep_err
+	stmt_bind_i64(stmt, 1, account_id)
+	stmt_bind_text(stmt, 2, address)
+	rc := stmt_step(stmt)
+	if rc == SQLITE_ROW {
+		id = stmt_column_i64(stmt, 0)
+		stmt_finalize(&stmt)
+		return id, ""
+	}
+	stmt_finalize(&stmt)
+	insert, ierr := stmt_prepare(store.db, `
+		INSERT INTO identities (account_id, address, display_name, signature_md)
+		VALUES (?, ?, ?, '')`)
+	if len(ierr) > 0 do return 0, ierr
+	defer stmt_finalize(&insert)
+	stmt_bind_i64(insert, 1, account_id)
+	stmt_bind_text(insert, 2, address)
+	stmt_bind_text(insert, 3, display_name)
+	if rc := stmt_step(insert); rc != SQLITE_DONE do return 0, db_errmsg(store.db)
+	return db_last_insert_rowid(store.db), ""
+}
+
+store_list_identities :: proc(store: ^Store, account_id: i64) -> (rows: []Identity_Row, err: string) {
+	stmt, prep_err := stmt_prepare(store.db, `
+		SELECT id, COALESCE(account_id, 0), address, display_name, COALESCE(signature_md, '')
+		FROM identities WHERE account_id = ? OR account_id IS NULL ORDER BY id`)
+	if len(prep_err) > 0 do return nil, prep_err
+	defer stmt_finalize(&stmt)
+	stmt_bind_i64(stmt, 1, account_id)
+	out := make([dynamic]Identity_Row, 0, 4)
+	for {
+		rc := stmt_step(stmt)
+		if rc == SQLITE_DONE do break
+		if rc != SQLITE_ROW {
+			for &row in out do identity_row_destroy(&row)
+			delete(out)
+			return nil, db_errmsg(store.db)
+		}
+		append(&out, Identity_Row{
+			id = stmt_column_i64(stmt, 0),
+			account_id = stmt_column_i64(stmt, 1),
+			address = stmt_column_text(stmt, 2),
+			display_name = stmt_column_text(stmt, 3),
+			signature_md = stmt_column_text(stmt, 4),
+		})
+	}
+	return out[:], ""
+}
+
+Outbox_Input :: struct {
+	identity_id:      i64,
+	to_json:          string,
+	cc_json:          string,
+	bcc_json:         string,
+	subject:          string,
+	body_text:        string,
+	body_html:        string,
+	in_reply_to:      string,
+	references:       string,
+	message_id:       string,
+	attachments_json: string,
+}
+
+Outbox_Row :: struct {
+	id:               i64,
+	identity_id:      i64,
+	identity_address: string,
+	to_json:          string,
+	cc_json:          string,
+	bcc_json:         string,
+	subject:          string,
+	body_text:        string,
+	body_html:        string,
+	in_reply_to:      string,
+	references:       string,
+	message_id:       string,
+	attachments_json: string,
+	status:           string,
+	attempts:         int,
+	last_error:       string,
+	provider_id:      string,
+	created_at:       i64,
+	sent_at:          i64,
+}
+
+outbox_row_destroy :: proc(row: ^Outbox_Row) {
+	delete(row.identity_address)
+	delete(row.to_json)
+	delete(row.cc_json)
+	delete(row.bcc_json)
+	delete(row.subject)
+	delete(row.body_text)
+	delete(row.body_html)
+	delete(row.in_reply_to)
+	delete(row.references)
+	delete(row.message_id)
+	delete(row.attachments_json)
+	delete(row.status)
+	delete(row.last_error)
+	delete(row.provider_id)
+	row^ = {}
+}
+
+outbox_rows_destroy :: proc(rows: ^[]Outbox_Row) {
+	for &row in rows^ do outbox_row_destroy(&row)
+	delete(rows^)
+	rows^ = nil
+}
+
+store_enqueue_outbox :: proc(store: ^Store, input: Outbox_Input) -> (id: i64, err: string) {
+	stmt, prep_err := stmt_prepare(store.db, `
+		INSERT INTO outbox
+			(identity_id, to_json, cc_json, bcc_json, subject, body_text, body_html,
+			 in_reply_to, references_, message_id, attachments_json, status, attempts,
+			 last_error, provider_id, created_at, sent_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', 0, '', '', ?, 0)`)
+	if len(prep_err) > 0 do return 0, prep_err
+	defer stmt_finalize(&stmt)
+	stmt_bind_i64(stmt, 1, input.identity_id)
+	stmt_bind_text(stmt, 2, input.to_json)
+	stmt_bind_text(stmt, 3, input.cc_json)
+	stmt_bind_text(stmt, 4, input.bcc_json)
+	stmt_bind_text(stmt, 5, input.subject)
+	stmt_bind_text(stmt, 6, input.body_text)
+	stmt_bind_text(stmt, 7, input.body_html)
+	stmt_bind_text(stmt, 8, input.in_reply_to)
+	stmt_bind_text(stmt, 9, input.references)
+	stmt_bind_text(stmt, 10, input.message_id)
+	stmt_bind_text(stmt, 11, input.attachments_json)
+	stmt_bind_i64(stmt, 12, time_to_now())
+	if rc := stmt_step(stmt); rc != SQLITE_DONE do return 0, db_errmsg(store.db)
+	return db_last_insert_rowid(store.db), ""
+}
+
+outbox_scan :: proc(stmt: Stmt, store: ^Store) -> (row: Outbox_Row, ok: bool, err: string) {
+	rc := stmt_step(stmt)
+	if rc == SQLITE_DONE do return {}, false, ""
+	if rc != SQLITE_ROW do return {}, false, db_errmsg(store.db)
+	return Outbox_Row{
+		id = stmt_column_i64(stmt, 0),
+		identity_id = stmt_column_i64(stmt, 1),
+		identity_address = stmt_column_text(stmt, 2),
+		to_json = stmt_column_text(stmt, 3),
+		cc_json = stmt_column_text(stmt, 4),
+		bcc_json = stmt_column_text(stmt, 5),
+		subject = stmt_column_text(stmt, 6),
+		body_text = stmt_column_text(stmt, 7),
+		body_html = stmt_column_text(stmt, 8),
+		in_reply_to = stmt_column_text(stmt, 9),
+		references = stmt_column_text(stmt, 10),
+		message_id = stmt_column_text(stmt, 11),
+		attachments_json = stmt_column_text(stmt, 12),
+		status = stmt_column_text(stmt, 13),
+		attempts = int(stmt_column_i64(stmt, 14)),
+		last_error = stmt_column_text(stmt, 15),
+		provider_id = stmt_column_text(stmt, 16),
+		created_at = stmt_column_i64(stmt, 17),
+		sent_at = stmt_column_i64(stmt, 18),
+	}, true, ""
+}
+
+OUTBOX_SELECT :: `
+	SELECT o.id, o.identity_id, COALESCE(i.address, ''), o.to_json, o.cc_json, o.bcc_json,
+	       o.subject, o.body_text, COALESCE(o.body_html, ''), COALESCE(o.in_reply_to, ''),
+	       COALESCE(o.references_, ''), o.message_id, COALESCE(o.attachments_json, ''),
+	       o.status, o.attempts, COALESCE(o.last_error, ''), COALESCE(o.provider_id, ''),
+	       o.created_at, COALESCE(o.sent_at, 0)
+	FROM outbox o LEFT JOIN identities i ON i.id = o.identity_id
+`
+
+store_get_outbox :: proc(store: ^Store, id: i64) -> (row: Outbox_Row, found: bool, err: string) {
+	stmt, prep_err := stmt_prepare(store.db, OUTBOX_SELECT + ` WHERE o.id = ?`)
+	if len(prep_err) > 0 do return {}, false, prep_err
+	defer stmt_finalize(&stmt)
+	stmt_bind_i64(stmt, 1, id)
+	return outbox_scan(stmt, store)
+}
+
+store_list_outbox :: proc(store: ^Store, limit: int = 50) -> (rows: []Outbox_Row, err: string) {
+	stmt, prep_err := stmt_prepare(store.db, OUTBOX_SELECT + ` ORDER BY o.created_at DESC, o.id DESC LIMIT ?`)
+	if len(prep_err) > 0 do return nil, prep_err
+	defer stmt_finalize(&stmt)
+	stmt_bind_i64(stmt, 1, i64(limit))
+	out := make([dynamic]Outbox_Row, 0, 16)
+	for {
+		row, ok, serr := outbox_scan(stmt, store)
+		if len(serr) > 0 {
+			for &row in out do outbox_row_destroy(&row)
+			delete(out)
+			return nil, serr
+		}
+		if !ok do break
+		append(&out, row)
+	}
+	return out[:], ""
+}
+
+store_set_outbox_state :: proc(store: ^Store, id: i64, status, last_error, provider_id: string, attempts: int, sent_at: i64) -> string {
+	stmt, err := stmt_prepare(store.db, `
+		UPDATE outbox SET status = ?, last_error = ?, provider_id = ?, attempts = ?, sent_at = ?
+		WHERE id = ?`)
+	if len(err) > 0 do return err
+	defer stmt_finalize(&stmt)
+	stmt_bind_text(stmt, 1, status)
+	stmt_bind_text(stmt, 2, last_error)
+	stmt_bind_text(stmt, 3, provider_id)
+	stmt_bind_i64(stmt, 4, i64(attempts))
+	stmt_bind_i64(stmt, 5, sent_at)
+	stmt_bind_i64(stmt, 6, id)
+	if rc := stmt_step(stmt); rc != SQLITE_DONE do return db_errmsg(store.db)
+	return ""
 }
