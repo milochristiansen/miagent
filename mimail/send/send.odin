@@ -200,6 +200,12 @@ Postmark_Adapter :: proc(req: Send_Request) -> Send_Result {
 	)
 	defer harness.buffered_result_destroy(&res)
 	if res.status != 0 {
+		body := strings.trim_space(res.body)
+		if len(body) > 4096 do body = body[:4096]
+		if len(body) > 0 {
+			fmt.eprintf("mimail postmark error: HTTP %d: %s\n", res.status, body)
+		}
+		if len(res.err) > 0 do fmt.eprintln("mimail postmark transport:", res.err)
 		msg, retryable := postmark_error(res.status, res.body)
 		if len(msg) == 0 do msg = fmt.aprintf("Postmark HTTP %d", res.status)
 		return Send_Result{error = msg, retryable = retryable}
