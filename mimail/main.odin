@@ -1198,10 +1198,6 @@ draw_daily :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 		th.fg, th.bg_raised, th.bg_hover, th.bg_active, 6, th.border_soft) {
 		run_model_triage(app)
 	}
-	if ui.button(list, ui.zstr("##daily-ask"), ui.rect(x + w - 490, 20, 150, 28), "Ask agent", f.ui, 11.5,
-		th.fg, th.bg_raised, th.bg_hover, th.bg_active, 6, th.border_soft) {
-		ask_agent(app, "Summarize today's important mail and suggest what I should handle first.", false)
-	}
 	if len(app.brief_note) > 0 {
 		ui.text_font(list, f.ui, 11, x + 28, 82, th.fg_dim, app.brief_note)
 	}
