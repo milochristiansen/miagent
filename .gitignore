@@ -20,3 +20,10 @@
 /mimail/spike/ps-runtime/target/
 /mimail/spike/odin/ps-odin-test
 /mimail/spike/c/test_ps
+
+# Local planning notes and ad-hoc build outputs
+/GIT-UNFUCK.md
+/mimail.bin
+/mimail/PLAN.md
+/mimail/DECISIONS.md
+/mimail/MIGRATION.md
