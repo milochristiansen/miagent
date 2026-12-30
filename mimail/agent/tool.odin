@@ -314,4 +314,3 @@ truncate_text :: proc(s: string, n: int) -> string {
 	if len(s) <= n do return strings.clone(s)
 	return strings.clone(s[:n])
 }
-
