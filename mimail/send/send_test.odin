@@ -21,8 +21,7 @@ test_outbox_attempt_success_and_retry :: proc(t: ^testing.T) {
 	if !testing.expectf(t, len(err) == 0, "store: %s", err) do return
 	defer store.store_close(&st)
 	account, _ := store.store_insert_account(&st, store.Account_Input{
-		address = "milo@northstar.dev", display_name = "Milo", domain = "northstar.dev",
-		color = "#81a2be", inbox_path = "/tmp/Inbox", archive_path = "/tmp/archive",
+		address = "milo@northstar.dev", display_name = "Milo", inbox_path = "/tmp/Inbox", archive_path = "/tmp/archive",
 	})
 	identity, ierr := store.store_ensure_identity(&st, account, "milo@northstar.dev", "Milo")
 	if !testing.expectf(t, len(ierr) == 0, "identity: %s", ierr) do return

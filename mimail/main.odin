@@ -388,12 +388,20 @@ Mimail_App :: struct {
 	agent_sources: []Agent_Source,
 	session_picker_open: bool,
 	session_choices: []agent.Session_Info,
+	model_menu_kind:   ui.Pill_Menu_Kind,
+	model_menu_anchor: ui.Rect,
+	model_menu_state:  ui.Pill_Menu_State,
+	dev_menu_opened:   bool,
 	agent_context_enabled: bool,
 	agent_thread_context_enabled: bool,
 	agent_rule_id: string,
 	agent_rule_name: string,
 	agent_rule_source: string,
 	agent_running: bool,
+	// Set when a /new or /close command was submitted: the harness archives the
+	// session in place, and the app resets its title/result state when the
+	// command finishes.
+	agent_new_pending: bool,
 	agent_started_at: f64,
 	agent_token_budget: i64,
 	agent_tokens_used: i64,
@@ -457,6 +465,7 @@ Proofread_Job :: struct {
 	text:        string,
 	err:         string,
 	project_dir: string,
+	model_ref:   string,
 	subject:     string,
 	body:        string,
 }
@@ -469,18 +478,73 @@ proofread_job_destroy :: proc(job: ^Proofread_Job) {
 	delete(job.text)
 	delete(job.err)
 	delete(job.project_dir)
+	delete(job.model_ref)
 	delete(job.subject)
 	delete(job.body)
 	free(job)
 }
 
 proofread_worker :: proc(job: ^Proofread_Job) {
-	text, err := agent.proofread(job.project_dir, job.subject, job.body)
+	text, err := agent.proofread(job.project_dir, job.model_ref, job.subject, job.body)
 	sync.mutex_lock(&job.mutex)
 	job.text = text
 	job.err = err
 	job.done = true
 	sync.mutex_unlock(&job.mutex)
+}
+
+// mail_selection_ref returns "provider/model" for the configured agent
+// selection, or "" when none is set.
+mail_selection_ref :: proc(cfg: ^mailconfig.Mail_Config) -> string {
+	if len(strings.trim_space(cfg.model.provider)) > 0 && len(strings.trim_space(cfg.model.model)) > 0 {
+		return fmt.aprintf("%s/%s", cfg.model.provider, cfg.model.model)
+	}
+	return ""
+}
+
+mail_brief_model_ref :: proc(cfg: ^mailconfig.Mail_Config) -> string {
+	if len(strings.trim_space(cfg.brief_model)) > 0 do return strings.clone(strings.trim_space(cfg.brief_model))
+	return mail_selection_ref(cfg)
+}
+
+mail_proofread_model_ref :: proc(cfg: ^mailconfig.Mail_Config) -> string {
+	if len(strings.trim_space(cfg.proofread_model)) > 0 do return strings.clone(strings.trim_space(cfg.proofread_model))
+	return mail_selection_ref(cfg)
+}
+
+// apply_agent_session_selection applies the open session's sidecar selection,
+// falling back to MiMail's configured default model.
+apply_agent_session_selection :: proc(app: ^Mimail_App) -> string {
+	if !app.agent_harness_ready do return ""
+	sel: harness.Selection
+	have := false
+	if len(app.agent_session_path) > 0 {
+		session_sel, found := agent.session_selection_get(app.agent_session_path)
+		if found {
+			sel = harness.Selection{
+				provider = strings.clone(session_sel.provider),
+				model = strings.clone(session_sel.model),
+				effort = strings.clone(session_sel.effort),
+			}
+			have = true
+			agent.session_selection_destroy(&session_sel)
+		}
+	}
+	if !have && len(app.mail_config.model.provider) > 0 && len(app.mail_config.model.model) > 0 {
+		sel = harness.Selection{
+			provider = strings.clone(app.mail_config.model.provider),
+			model = strings.clone(app.mail_config.model.model),
+			effort = strings.clone(app.mail_config.model.effort),
+		}
+		have = true
+	}
+	if !have do return ""
+	defer {
+		delete(sel.provider)
+		delete(sel.model)
+		delete(sel.effort)
+	}
+	return harness.harness_set_selection(&app.agent_harness, sel)
 }
 
 // The shared harness owns turn execution. MiMail only supplies its tool
@@ -494,15 +558,24 @@ agent_harness_start :: proc(app: ^Mimail_App) -> bool {
 	agent.mail_tool_state_set_store(&app.agent_tool_state, &app.db, app.account_id)
 	instructions := agent.mail_system_prompt()
 	defer delete(instructions)
+	workspace := harness.session_workspace_dir(app.agent_session_path)
+	defer delete(workspace)
 	err := harness.harness_init_project_session_options(
 		&app.agent_harness,
 		app.data_dir,
 		app.agent_session_path,
 		harness.Harness_Options{
-			tool_discovery = .Provided,
+			// The standard tools come from discovery; the mail host tool is
+			// merged in on top of them.
+			tool_discovery = .Auto,
 			tool_provider = agent.mail_tool_provider,
 			tool_user_data = &app.agent_tool_state,
 			instructions = instructions,
+			// Tools work in the session workspace, which MiMail seeds with the
+			// email conversation in context at the start of every turn.
+			working_dir = workspace,
+			turn_prepare = agent.workspace_turn_prepare,
+			turn_prepare_data = &app.agent_tool_state,
 		},
 	)
 	if len(err) > 0 {
@@ -513,6 +586,10 @@ agent_harness_start :: proc(app: ^Mimail_App) -> bool {
 	}
 	app.agent_harness_ready = true
 	agent.mail_tool_state_clear(&app.agent_tool_state)
+	if sel_err := apply_agent_session_selection(app); sel_err != "" {
+		delete(app.agent_note)
+		app.agent_note = sel_err
+	}
 	load_agent_session(app)
 	return true
 }
@@ -691,6 +768,7 @@ start_proofread :: proc(app: ^Mimail_App) {
 	if app.proofread_job != nil || app.agent_draft_id <= 0 do return
 	job := new(Proofread_Job)
 	job.project_dir = strings.clone(app.data_dir)
+	job.model_ref = mail_proofread_model_ref(&app.mail_config)
 	job.subject = strings.clone(app.draft_subject)
 	job.body = strings.clone(quick_buf_string(app.draft_body[:]))
 	job.thread = thread.create_and_start_with_poly_data(job, proofread_worker)
@@ -746,8 +824,10 @@ poll_agent :: proc(app: ^Mimail_App) {
 		load_rules(app)
 		load_events(app)
 		load_notifications(app)
+		if app.agent_new_pending do agent_after_new_command(app)
 	} else if result.action_ended {
 		app.agent_running = false
+		if app.agent_new_pending do agent_after_new_command(app)
 	}
 	if app.agent_harness_ready && !result.turn_ended && !result.action_ended {
 		busy := harness.harness_is_busy(&app.agent_harness)
@@ -963,7 +1043,22 @@ load_identities :: proc(app: ^Mimail_App) {
 		return
 	}
 	app.identities = rows
-	if len(rows) > 0 && app.draft_identity_id <= 0 do app.draft_identity_id = rows[0].id
+	// Never pick a sender on the user's behalf: draft_identity_id stays 0
+	// until the user chooses an address in the compose form. Drop a selection
+	// that no longer names a configured identity.
+	if app.draft_identity_id > 0 && compose_identity_index(app) < 0 do app.draft_identity_id = 0
+}
+
+// compose_identity_index returns the index of the chosen sending identity, or
+// -1 when none is chosen (or the chosen one is no longer configured). Every
+// compose form starts unselected; the user has to pick an address before the
+// message can be sent.
+compose_identity_index :: proc(app: ^Mimail_App) -> int {
+	if app.draft_identity_id <= 0 do return -1
+	for item, idx in app.identities {
+		if item.id == app.draft_identity_id do return idx
+	}
+	return -1
 }
 
 load_drafts :: proc(app: ^Mimail_App) {
@@ -1182,7 +1277,9 @@ load_daily_brief :: proc(app: ^Mimail_App) {
 generate_daily_brief :: proc(app: ^Mimail_App) {
 	name := len(app.account_name) > 0 ? app.account_name : "there"
 	account_id := app.unified ? i64(0) : app.account_id
-	body, model, err := brief.generate_and_save(&app.db, account_id, name, app.data_dir)
+	model_ref := mail_brief_model_ref(&app.mail_config)
+	defer delete(model_ref)
+	body, model, err := brief.generate_and_save(&app.db, account_id, name, app.data_dir, model_ref)
 	if len(err) > 0 {
 		delete(app.brief_note)
 		app.brief_note = err
@@ -1688,9 +1785,11 @@ compose_send :: proc(app: ^Mimail_App) {
 		app.draft_note = strings.clone("No sending identity is configured.")
 		return
 	}
-	identity_index := 0
-	if app.draft_identity_id > 0 {
-		for item, idx in app.identities do if item.id == app.draft_identity_id do identity_index = idx
+	identity_index := compose_identity_index(app)
+	if identity_index < 0 {
+		delete(app.draft_note)
+		app.draft_note = strings.clone("Choose an address to send from.")
+		return
 	}
 	identity := &app.identities[identity_index]
 	subject := strings.trim_space(quick_buf_string(app.draft_subject_buf[:]))
@@ -2885,6 +2984,8 @@ open_draft :: proc(app: ^Mimail_App, id: i64) {
 	load_agent_draft(app)
 	if app.agent_draft_id == id {
 		load_identities(app)
+		// Opening a draft starts with no sender chosen.
+		app.draft_identity_id = 0
 		app.draft_editor_open = true
 	}
 }
@@ -2955,15 +3056,28 @@ ensure_agent_session :: proc(app: ^Mimail_App) {
 	_ = agent_harness_start(app)
 }
 
+// new_agent_session starts a brand-new conversation in a new session file. The
+// current session is left on disk as-is; `/new` is the command that archives.
 new_agent_session :: proc(app: ^Mimail_App) {
 	agent_harness_stop(app)
 	turnview.view_clear_messages(&app.agent_view)
 	agent_result_clear(&app.agent_result)
 	agent_sources_clear(&app.agent_sources)
+	info, nerr := agent.session_new()
+	if len(nerr) > 0 {
+		delete(app.agent_note)
+		app.agent_note = nerr
+		// Fall back to whatever session is already loaded so the agent stays
+		// usable even when the new file could not be created.
+		ensure_agent_session(app)
+		return
+	}
 	delete(app.agent_session_path)
 	delete(app.agent_session_title)
-	app.agent_session_path = ""
+	app.agent_session_path = info.path
 	app.agent_session_title = ""
+	delete(info.name)
+	app.agent_new_pending = false
 	app.agent_draft_id = 0
 	app.agent_tokens_used = 0
 	app.draft_editor_open = false
@@ -2971,7 +3085,36 @@ new_agent_session :: proc(app: ^Mimail_App) {
 	clear(&app.agent_attachments)
 	delete(app.agent_note)
 	app.agent_note = ""
-	ensure_agent_session(app)
+	if !agent_harness_start(app) {
+		if len(app.agent_note) == 0 {
+			app.agent_note = strings.clone("Agent session is not ready.")
+		}
+	}
+}
+
+// agent_after_new_command finishes a `/new` or `/close` harness command: the
+// harness has archived and retired the session file, so this session starts
+// over from an empty conversation. The session path stays the same, exactly
+// as it does in the CLI and MiAgent.
+agent_after_new_command :: proc(app: ^Mimail_App) {
+	app.agent_new_pending = false
+	if len(app.agent_session_path) == 0 do return
+	// The command can fail before archiving (no model to name the archive, or
+	// nothing to archive). In that case the session file is still there with
+	// its content and nothing about the session should change.
+	if st, stat_err := os.stat(app.agent_session_path, context.temp_allocator); stat_err == nil && st.size > 0 {
+		return
+	}
+	delete(app.agent_session_title)
+	app.agent_session_title = ""
+	// Drop the remembered title so the next prompt names the new conversation.
+	if nerr := agent.session_set_name(app.agent_session_path, ""); len(nerr) > 0 {
+		delete(nerr)
+	}
+	app.agent_draft_id = 0
+	app.agent_tokens_used = 0
+	agent_result_clear(&app.agent_result)
+	agent_sources_clear(&app.agent_sources)
 }
 
 export_agent_session :: proc(app: ^Mimail_App) {
@@ -3003,24 +3146,18 @@ export_agent_session :: proc(app: ^Mimail_App) {
 	app.agent_note = fmt.aprintf("Exported to %s", path)
 }
 
+// handle_agent_command runs the slash commands MiMail adds on top of the
+// harness ones. Everything else that starts with "/" is forwarded to the
+// harness, so /new, /close, /sessions, /load, /compact, /shake, /desc,
+// /context, /models, and /help behave the same as in the CLI and MiAgent.
 handle_agent_command :: proc(app: ^Mimail_App, prompt: string) -> bool {
 	if !strings.has_prefix(prompt, "/") do return false
 	command := strings.trim_space(prompt)
-	switch command {
-	case "/new":
-		new_agent_session(app)
-		return true
-	case "/sessions":
-		load_agent_sessions(app)
-		app.session_picker_open = true
-		return true
-	case "/export":
+	if command == "/export" {
 		export_agent_session(app)
 		return true
 	}
-	delete(app.agent_note)
-	app.agent_note = strings.clone("Unknown command")
-	return true
+	return false
 }
 
 submit_agent :: proc(app: ^Mimail_App) {
@@ -3043,12 +3180,20 @@ submit_agent :: proc(app: ^Mimail_App) {
 		}
 		return
 	}
+	is_command := strings.has_prefix(prompt, "/")
+	command_fields := strings.fields(prompt, context.temp_allocator)
+	command_name := ""
+	if is_command && len(command_fields) > 0 do command_name = command_fields[0][1:]
+	// /new and /close archive the session in the harness; the app resets its
+	// per-session state once the command has finished.
+	app.agent_new_pending = command_name == "new" || command_name == "close"
+
 	agent_result_clear(&app.agent_result)
 	agent_sources_clear(&app.agent_sources)
 	app.agent_draft_id = 0
 	delete(app.draft_subject)
 	app.draft_subject = ""
-	if len(app.agent_session_title) == 0 || strings.has_prefix(app.agent_session_title, "session-") {
+	if !is_command && (len(app.agent_session_title) == 0 || strings.has_prefix(app.agent_session_title, "session-")) {
 		title := strings.trim_space(prompt)
 		if len(title) > 56 do title = title[:56]
 		delete(app.agent_session_title)
@@ -3353,7 +3498,19 @@ draw_agent :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 		session_name := len(app.agent_session_path) > 0 ? os.base(app.agent_session_path) : "No session"
 		info := fmt.tprintf("%d items  ·  %d tools", app.agent_view.message_count, app.agent_view.tool_count)
 		if title != session_name do info = fmt.tprintf("%s  ·  %s", session_name, info)
-		ui.text_elided(list, f.ui, 12.0, chat_x, 42, chat_w - 24, th.fg_faint, info)
+		// Session controls in the header, so switching and starting sessions do
+		// not require a slash command (MiAgent has the tab strip for this).
+		ui.text_elided(list, f.ui, 12.0, chat_x, 42, chat_w - 190, th.fg_faint, info)
+		if ui.button(list, ui.zstr("##agent-new-session"), ui.rect(right - 168, 38, 60, 24), "New", f.ui, 11,
+			th.fg_dim, th.bg_panel, th.bg_hover, th.bg_active, 5, th.border_soft) {
+			new_agent_session(app)
+		}
+		if ui.mi_hit_hovered() do ui.tooltip("Start a new session (this one stays on disk; /new archives it)")
+		if ui.button(list, ui.zstr("##agent-sessions"), ui.rect(right - 102, 38, 102, 24), "Sessions", f.ui, 11,
+			th.fg_dim, th.bg_panel, th.bg_hover, th.bg_active, 5, th.border_soft) {
+			load_agent_sessions(app)
+			app.session_picker_open = true
+		}
 		ctx_text := "context  n/a"
 		if app.agent_view.context_limit > 0 {
 			ctx_text = fmt.tprintf("context  %s / %s tokens",
@@ -3549,6 +3706,7 @@ draw_agent :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 	input_rect := ui.rect(composer_rect.x, composer_rect.y + attach_h, composer_rect.w, 118)
 	refocus := app.agent_input_focus
 	app.agent_input_focus = false
+	pills := mail_model_pills(app)
 	composer_result := ui.prompt_composer(list, ui.Prompt_Composer_Options{
 		id = "##agent-input",
 		buffer = &app.agent_input[0],
@@ -3563,7 +3721,33 @@ draw_agent :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 		running = app.agent_running,
 		show_attach = true,
 		attach_tooltip = app.file_picker.running ? "Choosing files…" : "Attach files",
+		pills = pills,
 	})
+	if composer_result.pill_clicked >= 0 && app.agent_harness_ready && app.model_menu_kind == .None {
+		kind := ui.Pill_Menu_Kind.Provider
+		switch composer_result.pill_clicked {
+		case 0: kind = .Provider
+		case 1: kind = .Model
+		case 2: kind = .Effort
+		}
+		app.model_menu_kind = kind
+		app.model_menu_state = {}
+		app.model_menu_anchor = ui.rect(
+			composer_rect.x + (composer_result.pill_clicked == 0 ? 52 : composer_result.pill_clicked == 1 ? 190 : 330),
+			composer_rect.y + composer_rect.h - 42, 118, 26)
+	}
+	if !app.dev_menu_opened {
+		if menu := os.get_env("MIMAIL_MODEL_MENU", context.temp_allocator); len(menu) > 0 {
+			app.dev_menu_opened = true
+			switch menu {
+			case "provider": app.model_menu_kind = .Provider
+			case "effort": app.model_menu_kind = .Effort
+			case: app.model_menu_kind = .Model
+			}
+			app.model_menu_state = {}
+			app.model_menu_anchor = ui.rect(composer_rect.x + 52, composer_rect.y + composer_rect.h - 42, 118, 26)
+		}
+	}
 	if composer_result.submitted && !app.agent_running do submit_agent(app)
 	if composer_result.stop_clicked {
 		cancel_agent(app)
@@ -3623,6 +3807,13 @@ draw_settings :: proc(app: ^Mimail_App, list: ^ui.ImDrawList) {
 			quiet_start = strings.clone(quick_buf_string(q.quiet_start[:])),
 			quiet_end = strings.clone(quick_buf_string(q.quiet_end[:])),
 			sync_minutes = q.sync_minutes,
+			model = mailconfig.Model_Selection{
+				provider = strings.clone(app.mail_config.model.provider),
+				model = strings.clone(app.mail_config.model.model),
+				effort = strings.clone(app.mail_config.model.effort),
+			},
+			brief_model = strings.clone(app.mail_config.brief_model),
+			proofread_model = strings.clone(app.mail_config.proofread_model),
 		}
 		if err := mailconfig.save(cfg); len(err) > 0 {
 			mailconfig.destroy(&cfg)
@@ -3710,20 +3901,33 @@ draw_compose_overlay :: proc(app: ^Mimail_App) {
 	ui.text_font(list, f.ui, 18, modal.x + 20, modal.y + 16, th.fg, "Compose")
 	ui.text_font(list, f.mono, 9.5, modal.x + 104, modal.y + 20, th.fg_faint, "Postmark")
 
-	identity_label := "From: (no identity)"
-	if len(app.identities) > 0 {
-		identity_index := 0
-		if app.draft_identity_id > 0 {
-			for item, idx in app.identities do if item.id == app.draft_identity_id do identity_index = idx
-		}
+	// The From selector starts with nothing chosen; the user picks the address
+	// to send from explicitly (and Send stays disabled until they do).
+	identity_index := compose_identity_index(app)
+	identity_label := "From: choose address"
+	identity_chosen := identity_index >= 0
+	if len(app.identities) == 0 {
+		identity_label = "From: (no identity configured)"
+	} else if identity_chosen {
 		identity_label = fmt.tprintf("From: %s", app.identities[identity_index].address)
 	}
+	from_border := th.border_soft
+	if len(app.identities) > 0 && !identity_chosen do from_border = ui.alpha(th.yellow, 0.55)
 	if ui.button(list, ui.zstr("##compose-from"), ui.rect(modal.x + 20, modal.y + 48, 260, 26), identity_label,
-		f.ui, 11, th.fg, th.bg_raised, th.bg_hover, th.bg_active, 5, th.border_soft) {
+		f.ui, 11, identity_chosen ? th.fg : th.fg_dim, th.bg_raised, th.bg_hover, th.bg_active, 5, from_border) {
 		if len(app.identities) > 0 {
-			i := 0
-			for &item, idx in app.identities do if item.id == app.draft_identity_id do i = idx
-			app.draft_identity_id = app.identities[(i + 1) %% len(app.identities)].id
+			if identity_index < 0 {
+				app.draft_identity_id = app.identities[0].id
+			} else {
+				app.draft_identity_id = app.identities[(identity_index + 1) %% len(app.identities)].id
+			}
+		}
+	}
+	if len(app.identities) > 0 && !identity_chosen {
+		hint := "Choose the address to send from"
+		hint_w, _ := ui.measure(f.ui, 10.5, hint)
+		if modal.x + 292 + hint_w < modal.x + modal.w - 20 {
+			ui.text_font(list, f.ui, 10.5, modal.x + 292, modal.y + 55, th.yellow, hint)
 		}
 	}
 
@@ -3784,8 +3988,14 @@ draw_compose_overlay :: proc(app: ^Mimail_App) {
 			app.draft_note = strings.clone("Draft saved.")
 		}
 	}
-	if ui.button(list, ui.zstr("##draft-send"), ui.rect(modal.x + 128, footer_y, 90, 30), "Send", f.ui, 12,
-		th.bg, th.accent, th.accent_hi, th.accent_hi, 6) {
+	can_send := compose_identity_index(app) >= 0
+	send_clicked := ui.button(list, ui.zstr("##draft-send"), ui.rect(modal.x + 128, footer_y, 90, 30), "Send", f.ui, 12,
+		can_send ? th.bg : th.fg_faint, can_send ? th.accent : th.bg_raised,
+		can_send ? th.accent_hi : th.bg_raised, can_send ? th.accent_hi : th.bg_raised, 6)
+	if !can_send && ui.mi_hit_hovered() {
+		ui.tooltip(len(app.identities) == 0 ? "No sending identity is configured" : "Choose an address to send from first")
+	}
+	if send_clicked && can_send {
 		compose_send(app)
 	}
 	proof_label := app.proofread_job != nil ? "Proofreading…" : "Proofread"
@@ -4071,8 +4281,6 @@ configured_accounts_ingest :: proc(app: ^Mimail_App) -> bool {
 		input := store.Account_Input{
 			address = cfg.address,
 			display_name = cfg.display_name,
-			domain = cfg.domain,
-			color = cfg.color,
 			source = cfg.source,
 			ssh_host = cfg.ssh_host,
 			ssh_user = cfg.ssh_user,
@@ -4090,7 +4298,7 @@ configured_accounts_ingest :: proc(app: ^Mimail_App) -> bool {
 			continue
 		}
 		for ident in cfg.identities {
-			if _, ierr := store.store_ensure_identity(&app.db, account, ident.address, ident.display_name, ident.signature_md); len(ierr) > 0 {
+			if _, ierr := store.store_ensure_identity(&app.db, account, ident.address, ident.display_name); len(ierr) > 0 {
 				fmt.eprintln("mimail identity:", ierr)
 				delete(ierr)
 			}
@@ -4237,6 +4445,17 @@ main :: proc() {
 		} else {
 			app.db = st
 			app.store_ready = true
+			// Rows committed by an older header decoder keep undecoded
+			// encoded-words in their derived columns, and ingest never revisits
+			// them (the message is already archived). Fix them in place before
+			// anything reads the store. Idempotent: a clean DB does nothing.
+			if rstats, rerr := ingest.repair_encoded_headers(&app.db); len(rerr) > 0 {
+				fmt.eprintln("mimail repair:", rerr)
+				delete(rerr)
+			} else if rstats.messages > 0 || rstats.derived_texts > 0 {
+				fmt.printf("mimail repair: %d message headers, %d derived texts%s\n",
+					rstats.messages, rstats.derived_texts, rstats.fts_rebuilt ? ", index rebuilt" : "")
+			}
 			maildir_root := os.get_env("MIMAIL_MAILDIR", context.temp_allocator)
 			if configured_accounts_ingest(&app) {
 				// accounts.json is the real source; the env fallback is for dev fixtures.
@@ -4254,8 +4473,6 @@ main :: proc() {
 						account, aerr = store.store_insert_account(&app.db, store.Account_Input{
 							address = address,
 							display_name = display_name,
-							domain = "local",
-							color = "#81a2be",
 							inbox_path = maildir_root,
 							archive_path = fmt.tprintf("%s/archive", data_dir),
 						})
@@ -4373,6 +4590,9 @@ main :: proc() {
 	if len(os.get_env("MIMAIL_COMPOSE", context.temp_allocator)) > 0 && app.store_ready {
 		start_blank_draft(&app)
 		if len(os.get_env("MIMAIL_COMPOSE_SEND", context.temp_allocator)) > 0 {
+			// The compose form no longer preselects a sender, so the smoke
+			// helper picks one the way a user would.
+			if len(app.identities) > 0 do app.draft_identity_id = app.identities[0].id
 			quick_buf_set(app.draft_to[:], "sarah@example.com")
 			quick_buf_set(app.draft_subject_buf[:], "M7 compose smoke")
 			quick_buf_set(app.draft_body[:], "Hello from the compose smoke test.")
@@ -4462,6 +4682,7 @@ main :: proc() {
 		draw_mimail_image_viewer(&app)
 		draw_compose_overlay(&app)
 		draw_proofread_overlay(&app)
+		draw_mail_model_menu(&app)
 		ui.window_present(&win_state, true)
 		free_all(context.temp_allocator)
 

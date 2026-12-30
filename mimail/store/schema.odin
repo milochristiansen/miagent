@@ -1,8 +1,8 @@
-// MiMail's local schema. Raw mail is authoritative; parsed rows are derived
-// and can be rebuilt. See mimail/PLAN.md section 5 for the rationale.
+// MiMail's local schema. Raw mail and attachment blobs are authoritative;
+// parsed rows, search indexes, and other derived state can be rebuilt from them.
 package store
 
-SCHEMA_VERSION :: 7
+SCHEMA_VERSION :: 8
 
 SCHEMA_V1 :: `
 PRAGMA journal_mode = WAL;
@@ -12,8 +12,6 @@ CREATE TABLE IF NOT EXISTS accounts (
   id                     INTEGER PRIMARY KEY,
   address                TEXT NOT NULL UNIQUE,
   display_name           TEXT NOT NULL,
-  domain                 TEXT NOT NULL,
-  color                  TEXT NOT NULL,
   source                 TEXT NOT NULL DEFAULT 'local',
   ssh_host               TEXT,
   ssh_user               TEXT,
@@ -23,18 +21,14 @@ CREATE TABLE IF NOT EXISTS accounts (
   scan_cur               INTEGER NOT NULL DEFAULT 1,
   archive_max_bytes      INTEGER NOT NULL,
   archive_min_free_bytes INTEGER NOT NULL,
-  enabled                INTEGER NOT NULL DEFAULT 1,
-  last_sync_at           INTEGER,
-  last_error             TEXT
+  enabled                INTEGER NOT NULL DEFAULT 1
 );
 
 CREATE TABLE IF NOT EXISTS identities (
   id             INTEGER PRIMARY KEY,
   account_id     INTEGER REFERENCES accounts(id),
   address        TEXT NOT NULL,
-  display_name   TEXT NOT NULL,
-  smtp2go_key_id TEXT,
-  signature_md   TEXT
+  display_name   TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS threads (
@@ -43,11 +37,7 @@ CREATE TABLE IF NOT EXISTS threads (
   subject_norm    TEXT NOT NULL,
   last_message_at INTEGER NOT NULL,
   message_count   INTEGER NOT NULL DEFAULT 0,
-  unread_count    INTEGER NOT NULL DEFAULT 0,
-  priority        TEXT,
-  category        TEXT,
-  needs_action    INTEGER NOT NULL DEFAULT 0,
-  muted           INTEGER NOT NULL DEFAULT 0
+  unread_count    INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS messages (
@@ -56,8 +46,6 @@ CREATE TABLE IF NOT EXISTS messages (
   thread_id       INTEGER REFERENCES threads(id),
   raw_sha256      TEXT NOT NULL,
   raw_path        TEXT NOT NULL,
-  server_path     TEXT,
-  archived_path   TEXT,
   message_id      TEXT,
   in_reply_to     TEXT,
   references_     TEXT,
@@ -65,9 +53,7 @@ CREATE TABLE IF NOT EXISTS messages (
   from_json       TEXT NOT NULL,
   to_json         TEXT NOT NULL,
   cc_json         TEXT,
-  sent_at         INTEGER,
   received_at     INTEGER NOT NULL,
-  size_bytes      INTEGER,
   snippet         TEXT,
   body_text       TEXT,
   body_html       TEXT,
@@ -75,7 +61,6 @@ CREATE TABLE IF NOT EXISTS messages (
   parse_error     TEXT,
   has_attachments INTEGER NOT NULL DEFAULT 0,
   is_read         INTEGER NOT NULL DEFAULT 0,
-  is_starred      INTEGER NOT NULL DEFAULT 0,
   is_archived     INTEGER NOT NULL DEFAULT 0,
   is_trashed      INTEGER NOT NULL DEFAULT 0,
   trashed_at      INTEGER,
@@ -97,7 +82,6 @@ CREATE TABLE IF NOT EXISTS sync_files (
   first_seen_at INTEGER NOT NULL,
   archived_at   INTEGER,
   archived_path TEXT,
-  error         TEXT,
   UNIQUE(account_id, server_path)
 );
 CREATE INDEX IF NOT EXISTS sync_files_hash ON sync_files(account_id, sha256);
@@ -113,7 +97,7 @@ CREATE TABLE IF NOT EXISTS attachments (
   blob_path  TEXT
 );
 
-CREATE TABLE IF NOT EXISTS labels (id INTEGER PRIMARY KEY, name TEXT UNIQUE, color TEXT);
+CREATE TABLE IF NOT EXISTS labels (id INTEGER PRIMARY KEY, name TEXT UNIQUE);
 CREATE TABLE IF NOT EXISTS message_labels (
   message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
   label_id   INTEGER NOT NULL REFERENCES labels(id),
@@ -144,12 +128,8 @@ CREATE TABLE IF NOT EXISTS drafts (
   id          INTEGER PRIMARY KEY,
   account_id  INTEGER NOT NULL REFERENCES accounts(id),
   thread_id   INTEGER REFERENCES threads(id),
-  in_reply_to TEXT,
-  to_json     TEXT,
-  cc_json     TEXT,
   subject     TEXT,
   body_text   TEXT NOT NULL,
-  body_html   TEXT,
   created_by  TEXT NOT NULL,
   status      TEXT NOT NULL,
   created_at  INTEGER NOT NULL,
@@ -161,15 +141,11 @@ CREATE TABLE IF NOT EXISTS decisions (
   priority       TEXT NOT NULL,
   category       TEXT,
   needs_action   INTEGER NOT NULL DEFAULT 0,
-  deadline_at    INTEGER,
   summary        TEXT,
   reason         TEXT,
   confidence     REAL,
   source         TEXT NOT NULL,
-  rule_ids       TEXT,
-  model_rules    TEXT,
   model          TEXT,
-  prompt_version INTEGER,
   input_hash     TEXT NOT NULL,
   decided_at     INTEGER NOT NULL,
   user_locked    INTEGER NOT NULL DEFAULT 0
@@ -229,7 +205,6 @@ CREATE TABLE IF NOT EXISTS agent_events (
   result_json   TEXT,
   host_calls_json TEXT,
   undo_token    TEXT,
-  confirmed_by  TEXT,
   content_sha256 TEXT
 );
 
@@ -346,3 +321,60 @@ CREATE TABLE IF NOT EXISTS attachment_content_ids (
 );
 PRAGMA user_version = 7;
 `
+
+// The V8 step also adds a small key/value table for one-off maintenance
+// markers, so work that already ran (the header-decoder repair) is not
+// re-scanned on every open. It shares user_version 8 with the column drops
+// below; both are guarded and safe on every open.
+SCHEMA_V8_META :: `
+CREATE TABLE IF NOT EXISTS meta (
+  key   TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+`
+
+// V8 drops columns that were never read or written: they only cost storage
+// and misled readers into thinking the feature existed. Dropping is
+// conditional in store_open because SQLite has no DROP COLUMN IF EXISTS.
+//   accounts:       last_sync_at, last_error, domain, color
+//   identities:     smtp2go_key_id, signature_md
+//   threads:        priority, category, needs_action, muted
+//   messages:       server_path, archived_path, sent_at, size_bytes, is_starred
+//   sync_files:     error
+//   labels:         color
+//   drafts:         in_reply_to, to_json, cc_json, body_html
+//   decisions:      deadline_at, rule_ids, model_rules, prompt_version
+//   agent_events:   confirmed_by
+Dropped_Column :: struct {
+	table:  string,
+	column: string,
+}
+
+DROPPED_COLUMNS_V8 := [?]Dropped_Column{
+	{"accounts", "last_sync_at"},
+	{"accounts", "last_error"},
+	{"accounts", "domain"},
+	{"accounts", "color"},
+	{"identities", "smtp2go_key_id"},
+	{"identities", "signature_md"},
+	{"threads", "priority"},
+	{"threads", "category"},
+	{"threads", "needs_action"},
+	{"threads", "muted"},
+	{"messages", "server_path"},
+	{"messages", "archived_path"},
+	{"messages", "sent_at"},
+	{"messages", "size_bytes"},
+	{"messages", "is_starred"},
+	{"sync_files", "error"},
+	{"labels", "color"},
+	{"drafts", "in_reply_to"},
+	{"drafts", "to_json"},
+	{"drafts", "cc_json"},
+	{"drafts", "body_html"},
+	{"decisions", "deadline_at"},
+	{"decisions", "rule_ids"},
+	{"decisions", "model_rules"},
+	{"decisions", "prompt_version"},
+	{"agent_events", "confirmed_by"},
+}

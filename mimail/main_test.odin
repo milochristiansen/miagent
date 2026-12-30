@@ -95,3 +95,88 @@ test_brief_debounce_window :: proc(t: ^testing.T) {
 	brief_mark_dirty(&a, 1000)
 	testing.expect_value(t, a.brief_due_at, 500.0)
 }
+
+// Compose never preselects a sender: the From address starts empty, a send
+// without one is refused and queues nothing, and choosing one lets it through.
+@(test)
+test_compose_requires_an_explicit_sender :: proc(t: ^testing.T) {
+	st, err := store.store_open(":memory:")
+	if !testing.expectf(t, len(err) == 0, "store: %s", err) do return
+	defer store.store_close(&st)
+
+	account, _ := store.store_insert_account(&st, store.Account_Input{
+		address = "milo@example.com", display_name = "Milo", inbox_path = "/tmp/Inbox", archive_path = "/tmp/archive",
+	})
+	identity, ierr := store.store_ensure_identity(&st, account, "milo@example.com", "Milo")
+	if !testing.expectf(t, len(ierr) == 0, "identity: %s", ierr) do return
+	// A second identity proves the first is not selected automatically either.
+	other, oerr := store.store_ensure_identity(&st, account, "sales@example.com", "Sales")
+	if !testing.expectf(t, len(oerr) == 0, "second identity: %s", oerr) do return
+	draft, derr := store.store_create_draft(&st, account, 0, "", "", "user")
+	if !testing.expectf(t, len(derr) == 0, "draft: %s", derr) do return
+
+	app := Mimail_App{}
+	app.db = st
+	app.store_ready = true
+	app.account_id = account
+	app.agent_draft_id = draft
+	defer {
+		store.identity_rows_destroy(&app.identities)
+		delete(app.draft_note)
+		delete(app.draft_created_by)
+		delete(app.agent_note)
+	}
+	quick_buf_set(app.draft_to[:], "sarah@example.com")
+	quick_buf_set(app.draft_subject_buf[:], "Invoice question")
+	quick_buf_set(app.draft_body[:], "Could you resend the invoice?")
+
+	load_identities(&app)
+	testing.expect_value(t, len(app.identities), 2)
+	testing.expect_value(t, app.draft_identity_id, i64(0))
+	testing.expect_value(t, compose_identity_index(&app), -1)
+
+	// A stale selection is dropped on reload instead of being sent from.
+	app.draft_identity_id = 9999
+	load_identities(&app)
+	testing.expect_value(t, app.draft_identity_id, i64(0))
+	testing.expect_value(t, compose_identity_index(&app), -1)
+
+	// Sending with no address chosen is refused and nothing is queued.
+	compose_send(&app)
+	testing.expect(t, strings.contains(app.draft_note, "Choose an address to send from"))
+	outbox, oerr2 := store.store_list_outbox(&st, 10)
+	defer store.outbox_rows_destroy(&outbox)
+	testing.expect_value(t, oerr2, "")
+	testing.expect_value(t, len(outbox), 0)
+	draft_row, dfound, gerr := store.store_get_draft(&st, draft)
+	testing.expect_value(t, gerr, "")
+	if testing.expect(t, dfound) {
+		testing.expect_value(t, draft_row.status, "draft")
+	}
+	store.draft_row_destroy(&draft_row)
+
+	// Choosing an address lets the send through, and it is recorded on the
+	// outbox row.
+	old_stub, had_stub := os.lookup_env("MIMAIL_SEND_STUB", context.allocator)
+	defer {
+		if had_stub {
+			_ = os.set_env("MIMAIL_SEND_STUB", old_stub)
+			delete(old_stub)
+		} else {
+			os.unset_env("MIMAIL_SEND_STUB")
+		}
+	}
+	_ = os.set_env("MIMAIL_SEND_STUB", "ok")
+	app.draft_identity_id = other
+	compose_send(&app)
+
+	sent, serr2 := store.store_list_outbox(&st, 10)
+	defer store.outbox_rows_destroy(&sent)
+	testing.expect_value(t, serr2, "")
+	if !testing.expect_value(t, len(sent), 1) do return
+	testing.expect_value(t, sent[0].status, "sent")
+	testing.expect_value(t, sent[0].identity_address, "sales@example.com")
+	testing.expect_value(t, sent[0].subject, "Invoice question")
+	testing.expect(t, identity != other)
+	testing.expect_value(t, app.draft_note, "Sent.")
+}

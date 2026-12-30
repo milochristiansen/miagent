@@ -92,3 +92,42 @@ test_data_and_session_paths_live_under_mimail :: proc(t: ^testing.T) {
 	testing.expect_value(t, data, fmt.tprintf("%s/mimail/data", root))
 	testing.expect_value(t, sessions, fmt.tprintf("%s/mimail/sessions", root))
 }
+
+// An account-level legacy `source` next to a server-level one used to free the
+// same string twice and abort at startup.
+@(test)
+test_accounts_load_with_legacy_account_source :: proc(t: ^testing.T) {
+	root := fmt.tprintf("/tmp/mimail-accounts-legacy-%d", os.get_pid())
+	os.remove_all(root)
+	defer os.remove_all(root)
+	os.make_directory_all(fmt.tprintf("%s/mimail", root))
+	old, had_old := os.lookup_env("MIAGENT_CONFIG_DIR", context.temp_allocator)
+	defer {
+		if had_old do _ = os.set_env("MIAGENT_CONFIG_DIR", old)
+		else do os.unset_env("MIAGENT_CONFIG_DIR")
+	}
+	os.set_env("MIAGENT_CONFIG_DIR", root)
+	path := accounts_path()
+	defer delete(path)
+	body := `{
+	  "server": {"source": "local", "archive_root": "/tmp/archive"},
+	  "accounts": [{
+	    "address": "milo@example.com",
+	    "display_name": "Milo",
+	    "domain": "example.com",
+	    "source": "local",
+	    "inbox_path": "/tmp/Inbox",
+	    "archive_path": "/tmp/archive",
+	    "send": true,
+	    "identities": [{"address": "milo@example.com", "display_name": "Milo"}]
+	  }]
+	}`
+	testing.expect_value(t, os.write_entire_file(path, body), nil)
+	accounts, server, err := accounts_load()
+	defer accounts_destroy(accounts)
+	defer server_destroy(&server)
+	testing.expect_value(t, err, "")
+	if !testing.expect_value(t, len(accounts), 1) do return
+	testing.expect_value(t, accounts[0].source, "local")
+	testing.expect_value(t, len(accounts[0].identities), 1)
+}

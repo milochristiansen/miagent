@@ -29,8 +29,7 @@ fixture :: proc(t: ^testing.T) -> (store.Store, i64, i64, i64, bool) {
 	first: i64
 	second: i64
 	account, _ = store.store_insert_account(&st, store.Account_Input{
-		address = "milo@northstar.dev", display_name = "Milo", domain = "northstar.dev",
-		color = "#81a2be", inbox_path = "/tmp/Inbox", archive_path = "/tmp/archive",
+		address = "milo@northstar.dev", display_name = "Milo", inbox_path = "/tmp/Inbox", archive_path = "/tmp/archive",
 	})
 	thread, _ := store.store_insert_thread(&st, store.Thread_Input{
 		account_id = account, subject_norm = "deploy", last_message_at = 10,
@@ -63,6 +62,25 @@ answer_priority :: proc(id: i64, choice: string, confidence: f32) -> string {
 		`"m`, fmt.tprintf("%d", id), `_priority":{"type":"choice","choice":"`, choice,
 		`","probabilities":{},"confidence":`, fmt.tprintf("%.2f", confidence), `}`,
 	})
+}
+
+// answer_priority_dist builds the shape Clef actually returns for a choice
+// question: the chosen option, the full distribution, and a confidence that is
+// a concentration statistic over that distribution rather than the chosen
+// option's probability.
+answer_priority_dist :: proc(id: i64, choice: string, top: f32) -> string {
+	k := len(PRIORITIES)
+	rest := (1.0 - top) / f32(k - 1)
+	sumsq := top * top + f32(k - 1) * rest * rest
+	concentration := (f32(k) * sumsq - 1.0) / f32(k - 1)
+	b := strings.builder_make()
+	fmt.sbprintf(&b, `"m%d_priority":{{"type":"choice","choice":"%s","probabilities":{{`, id, choice)
+	for p, i in PRIORITIES {
+		if i > 0 do strings.write_byte(&b, ',')
+		fmt.sbprintf(&b, `"%s":%.4f`, p, p == choice ? top : rest)
+	}
+	fmt.sbprintf(&b, `}},"confidence":%.4f}}`, concentration)
+	return strings.to_string(b)
 }
 
 answer_category :: proc(id: i64, choice: string) -> string {
@@ -166,7 +184,7 @@ test_clef_confidence_gate :: proc(t: ^testing.T) {
 	st, account, first, _, ok := fixture(t)
 	if !ok do return
 	defer store.store_close(&st)
-	p1 := answer_priority(first, "urgent", 0.4)
+	p1 := answer_priority_dist(first, "urgent", 0.2)
 	c1 := answer_category(first, "nonsense")
 	a1 := answer_action(first, 0.8)
 	defer {
@@ -190,6 +208,47 @@ test_clef_confidence_gate :: proc(t: ^testing.T) {
 	delete(report.model)
 	_, _, _, found, _ := store.store_get_priority(&st, first)
 	testing.expect(t, !found)
+}
+
+// Clef's choice `confidence` is a statistic of the distribution's shape, not
+// the chance that the chosen option is right. With five priority options a
+// decisive 0.85 for one option reports confidence ~0.68, and a merely
+// plausible 0.55 reports ~0.24. Gating on that field drops every real decision.
+// The gate must read probabilities[choice].
+@(test)
+test_clef_confidence_gate_reads_chosen_probability :: proc(t: ^testing.T) {
+	st, account, first, _, ok := fixture(t)
+	if !ok do return
+	defer store.store_close(&st)
+	p1 := answer_priority_dist(first, "normal", 0.55)
+	c1 := answer_category(first, "work")
+	a1 := answer_action(first, 0.1)
+	defer {
+		delete(p1); delete(c1); delete(a1)
+	}
+	reply := strings.concatenate({
+		`{"model":"clef","answers":{`,
+		p1, `,`, c1, `,`, a1,
+		`},"usage":{"input_tokens":5,"output_tokens":0}}`,
+	})
+	capture := Capture{reply = reply}
+	report := classify_with(&st, account, ".", fake_clef, &capture, 20)
+	defer {
+		delete(capture.state)
+		delete(capture.questions)
+		delete(capture.reply)
+	}
+	testing.expect_value(t, report.err, "")
+	testing.expect_value(t, report.applied, 1)
+	testing.expect_value(t, report.low_confidence, 0)
+	delete(report.model)
+	priority, source, reason, found, _ := store.store_get_priority(&st, first)
+	defer {
+		delete(priority); delete(source); delete(reason)
+	}
+	testing.expect(t, found)
+	testing.expect_value(t, priority, "normal")
+	testing.expect_value(t, source, "model")
 }
 
 @(test)
@@ -253,8 +312,7 @@ test_live_clef_classifier_optional :: proc(t: ^testing.T) {
 	if !testing.expectf(t, len(err) == 0, "store: %s", err) do return
 	defer store.store_close(&st)
 	account, _ := store.store_insert_account(&st, store.Account_Input{
-		address = "milo@northstar.dev", display_name = "Milo", domain = "northstar.dev",
-		color = "#81a2be", inbox_path = "/tmp/Inbox", archive_path = "/tmp/archive",
+		address = "milo@northstar.dev", display_name = "Milo", inbox_path = "/tmp/Inbox", archive_path = "/tmp/archive",
 	})
 	thread, _ := store.store_insert_thread(&st, store.Thread_Input{
 		account_id = account, subject_norm = "deploy", last_message_at = 10,

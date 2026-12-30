@@ -124,7 +124,9 @@ SESSION_NAMES_VER :: shared_sessions.SESSION_NAMES_VER
 
 Gui_Session_Name :: shared_sessions.Gui_Session_Name
 Gui_Session_Names :: shared_sessions.Gui_Session_Names
+Session_Selection :: shared_sessions.Session_Selection
 gui_session_names_destroy :: shared_sessions.names_destroy
+session_selection_destroy :: shared_sessions.selection_destroy
 
 session_names_path :: proc() -> string {
 	root := session_root()
@@ -165,5 +167,33 @@ session_set_name :: proc(path, name: string) -> string {
 	root := session_root()
 	defer delete(root)
 	shared_sessions.upsert(&names, root, path, name)
+	return session_names_save(&names)
+}
+
+
+// session_selection_get returns the session's stored model selection, if any.
+session_selection_get :: proc(path: string) -> (sel: Session_Selection, found: bool) {
+	names, err := session_names_load()
+	if len(err) > 0 {
+		delete(err)
+		return {}, false
+	}
+	defer gui_session_names_destroy(&names)
+	root := session_root()
+	defer delete(root)
+	key := shared_sessions.file_key(path, root)
+	defer delete(key)
+	return shared_sessions.selection_lookup(&names, key)
+}
+
+// session_selection_set records the conversation's model selection in the
+// shared GUI session sidecar.
+session_selection_set :: proc(path, provider, model, effort: string) -> string {
+	names, err := session_names_load()
+	if len(err) > 0 do return err
+	defer gui_session_names_destroy(&names)
+	root := session_root()
+	defer delete(root)
+	shared_sessions.selection_set(&names, root, path, provider, model, effort)
 	return session_names_save(&names)
 }

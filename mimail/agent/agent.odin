@@ -84,14 +84,13 @@ obj_set :: jsonutil.set
 // proofread performs the non-code completion used by the draft editor. It
 // deliberately returns plain text: the caller shows it as a suggestion and the
 // user decides whether to apply it.
-proofread :: proc(project_dir, subject, body_text: string, complete: Complete = default_complete, user_data: rawptr = nil) -> (suggestion, err: string) {
-	model := os.get_env("MIMAIL_AGENT_MODEL", context.temp_allocator)
+proofread :: proc(project_dir, model_ref, subject, body_text: string, complete: Complete = default_complete, user_data: rawptr = nil) -> (suggestion, err: string) {
 	system := "You are a concise copy editor for a personal email client. " +
 		"Return only the revised email body, with no preamble, labels, markdown fences, or commentary. " +
 		"Preserve the author's meaning and links; fix spelling, grammar, punctuation, and clarity."
 	prompt := fmt.aprintf("Subject: %s\n\nDraft body:\n%s", subject, body_text)
 	defer delete(prompt)
-	res_text, res_err, _ := complete(project_dir, model, system, prompt, 1200, user_data)
+	res_text, res_err, _ := complete(project_dir, model_ref, system, prompt, 1200, user_data)
 	if len(res_err) > 0 {
 		if len(res_text) > 0 do delete(res_text)
 		return "", res_err

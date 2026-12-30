@@ -24,8 +24,7 @@ fixture :: proc(t: ^testing.T) -> (store.Store, i64, i64, i64, bool) {
 	message: i64
 	thread: i64
 	account, _ = store.store_insert_account(&st, store.Account_Input{
-		address = "milo@northstar.dev", display_name = "Milo", domain = "northstar.dev",
-		color = "#81a2be", inbox_path = "/tmp/Inbox", archive_path = "/tmp/archive",
+		address = "milo@northstar.dev", display_name = "Milo", inbox_path = "/tmp/Inbox", archive_path = "/tmp/archive",
 	})
 	thread, _ = store.store_insert_thread(&st, store.Thread_Input{
 		account_id = account, subject_norm = "contract", last_message_at = 10,
@@ -128,7 +127,7 @@ test_result_helpers :: proc(t: ^testing.T) {
 @(test)
 test_proofread_uses_completion_and_trims :: proc(t: ^testing.T) {
 	reply := "  Revised body.  "
-	text, err := proofread(".", "Subject", "Original body", fake_complete, &reply)
+	text, err := proofread(".", "test/model", "Subject", "Original body", fake_complete, &reply)
 	defer delete(text)
 	testing.expect_value(t, err, "")
 	testing.expect_value(t, text, "Revised body.")

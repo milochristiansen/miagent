@@ -2,6 +2,7 @@ package ingest
 
 import "core:fmt"
 import "core:os"
+import "core:strings"
 import "core:testing"
 import store "../store"
 
@@ -57,8 +58,6 @@ test_ingest_maildir_commits_then_archives :: proc(t: ^testing.T) {
 	account, aerr := store.store_insert_account(&st, store.Account_Input{
 		address = "milo@northstar.dev",
 		display_name = "Milo",
-		domain = "northstar.dev",
-		color = "#81a2be",
 		inbox_path = root,
 		archive_path = archive_root,
 	})
@@ -151,6 +150,64 @@ return null;`,
 	testing.expect_value(t, archive_entry_count(archive_root), 0)
 }
 
+// Cc and the threading headers are read by rules, the agent, the mail host
+// and reply composition, so they have to survive ingest into the store.
+@(test)
+test_ingest_stores_cc_and_threading_headers :: proc(t: ^testing.T) {
+	root := fmt.tprintf("/tmp/mimail-ingest-headers-%d", os.get_pid())
+	raw_dir := fmt.tprintf("%s-raw", root)
+	archive_root := fmt.tprintf("%s-archive", root)
+	os.remove_all(root)
+	os.remove_all(raw_dir)
+	os.remove_all(archive_root)
+	defer os.remove_all(root)
+	defer os.remove_all(raw_dir)
+	defer os.remove_all(archive_root)
+	_ = os.make_directory_all(fmt.tprintf("%s/new", root))
+	_ = os.make_directory_all(fmt.tprintf("%s/cur", root))
+
+	raw := "From: Bilal <bilal@uptime.dev>\r\n" +
+		"To: Milo <milo@northstar.dev>\r\n" +
+		"Cc: Sam <sam@uptime.dev>\r\n" +
+		"Subject: Re: Deploy failed\r\n" +
+		"Message-ID: <child@uptime.dev>\r\n" +
+		"In-Reply-To: <parent@uptime.dev>\r\n" +
+		"References: <root@uptime.dev> <parent@uptime.dev>\r\n" +
+		"Content-Type: text/plain; charset=utf-8\r\n" +
+		"\r\n" +
+		"Rolling back now.\r\n"
+	if !testing.expectf(t, os.write_entire_file(fmt.tprintf("%s/new/reply.eml", root), raw) == nil, "write message") do return
+
+	st, err := store.store_open(":memory:")
+	if !testing.expectf(t, len(err) == 0, "store: %s", err) do return
+	defer store.store_close(&st)
+	account, aerr := store.store_insert_account(&st, store.Account_Input{
+		address = "milo@northstar.dev", display_name = "Milo",
+		inbox_path = root, archive_path = archive_root,
+	})
+	if !testing.expectf(t, len(aerr) == 0, "account: %s", aerr) do return
+
+	stats, warnings := ingest_maildir(&st, account, Ingest_Options{
+		maildir_root = root, raw_dir = raw_dir, archive_root = archive_root,
+	})
+	defer delete(warnings)
+	if !testing.expect_value(t, stats.inserted, 1) do return
+
+	inbox, ierr := store.store_inbox(&st, account, 10)
+	defer store.message_rows_destroy(&inbox)
+	if !testing.expectf(t, len(ierr) == 0, "inbox: %s", ierr) do return
+	if !testing.expect_value(t, len(inbox), 1) do return
+
+	detail, found, derr := store.store_get_message(&st, inbox[0].id)
+	defer store.message_detail_destroy(&detail)
+	if !testing.expectf(t, len(derr) == 0, "message: %s", derr) do return
+	if !testing.expect(t, found) do return
+	testing.expect(t, strings.contains(detail.cc_json, `"address":"sam@uptime.dev"`))
+	testing.expect_value(t, detail.message_id, "<child@uptime.dev>")
+	testing.expect_value(t, detail.in_reply_to, "<parent@uptime.dev>")
+	testing.expect_value(t, detail.references, "<root@uptime.dev> <parent@uptime.dev>")
+}
+
 @(test)
 test_ingest_extracts_attachment_blob :: proc(t: ^testing.T) {
 	root := fmt.tprintf("/tmp/mimail-ingest-attach-%d", os.get_pid())
@@ -190,8 +247,7 @@ test_ingest_extracts_attachment_blob :: proc(t: ^testing.T) {
 	if !testing.expectf(t, len(err) == 0, "store: %s", err) do return
 	defer store.store_close(&st)
 	account, aerr := store.store_insert_account(&st, store.Account_Input{
-		address = "milo@northstar.dev", display_name = "Milo", domain = "northstar.dev",
-		color = "#81a2be", inbox_path = root, archive_path = archive_root,
+		address = "milo@northstar.dev", display_name = "Milo", inbox_path = root, archive_path = archive_root,
 	})
 	if !testing.expectf(t, len(aerr) == 0, "account: %s", aerr) do return
 

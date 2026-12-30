@@ -13,8 +13,7 @@ test_rule_mail_host_and_undo :: proc(t: ^testing.T) {
 	defer store.store_close(&st)
 
 	account, _ := store.store_insert_account(&st, store.Account_Input{
-		address = "milo@northstar.dev", display_name = "Milo", domain = "northstar.dev",
-		color = "#81a2be", inbox_path = "/tmp/Inbox", archive_path = "/tmp/archive",
+		address = "milo@northstar.dev", display_name = "Milo", inbox_path = "/tmp/Inbox", archive_path = "/tmp/archive",
 	})
 	thread, _ := store.store_insert_thread(&st, store.Thread_Input{
 		account_id = account, subject_norm = "deploy failed", last_message_at = 10,

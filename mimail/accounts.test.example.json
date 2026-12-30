@@ -9,11 +9,8 @@
   },
   "accounts": [
     {
-      "id": "test",
       "address": "test@rsnotifier.com",
       "display_name": "Test Inbox",
-      "domain": "rsnotifier.com",
-      "color": "#81a2be",
       "inbox_path": "/srv/newvps/data/mail/mail-data/rsnotifier.com/test",
       "scan": [
         "new",

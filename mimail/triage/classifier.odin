@@ -18,6 +18,15 @@ TOKEN_BUDGET_DEFAULT :: 500_000
 PRIORITIES := [?]string{"urgent", "high", "normal", "low", "noise"}
 CATEGORIES := [?]string{"person", "work", "finance", "ops", "security", "notification", "marketing", "travel", "other"}
 
+// CONFIDENCE_FLOOR applies to the probability of the chosen priority option
+// (probabilities[choice]), not to Clef's confidence field. For a choice
+// question Clef reports concentration of the returned distribution, which is a
+// different quantity: with five priority options an evenly spread distribution
+// scores 0 and a one-hot scores 1, so a decisive 0.85 for one option still
+// reports about 0.68. Priority has five options, so an evenly split answer
+// gives 0.2; a floor of 0.4 demands the chosen option carry twice that share.
+CONFIDENCE_FLOOR :: f32(0.4)
+
 Report :: struct {
 	candidates:     int,
 	applied:        int,
@@ -178,7 +187,7 @@ classify_ids_with :: proc(
 	}
 	limit_tokens := budget_limit()
 	if limit_tokens > 0 && used >= i64(limit_tokens) {
-		report.err = "daily token budget exhausted"
+		report.err = strings.clone("daily token budget exhausted")
 		return report
 	}
 
@@ -196,7 +205,7 @@ classify_ids_with :: proc(
 	}
 	state_bytes, serr := json.marshal(state)
 	if serr != nil {
-		report.err = "encoding classifier state failed"
+		report.err = strings.clone("encoding classifier state failed")
 		return report
 	}
 	defer delete(state_bytes)
@@ -247,7 +256,7 @@ build_questions :: proc(inputs: []Classifier_Input) -> (text, err: string) {
 		obj_set(&questions, fmt.tprintf("m%s_action", input.id), action)
 	}
 	data, jerr := json.marshal(questions)
-	if jerr != nil do return "", "encoding Clef questions failed"
+	if jerr != nil do return "", strings.clone("encoding Clef questions failed")
 	defer delete(data)
 	return strings.clone(string(data)), ""
 }
@@ -293,12 +302,12 @@ apply_answers :: proc(st: ^store.Store, inputs: []Classifier_Input, body: string
 			continue
 		}
 		priority := jstr(priority_ans["choice"])
-		confidence := jfloat(priority_ans["confidence"])
 		if !valid_choice(priority, PRIORITIES[:]) {
 			report.invalid += 1
 			continue
 		}
-		if confidence < 0.55 {
+		confidence := choice_probability(priority_ans)
+		if confidence < CONFIDENCE_FLOOR {
 			report.low_confidence += 1
 			continue
 		}
@@ -332,6 +341,24 @@ apply_answers :: proc(st: ^store.Store, inputs: []Classifier_Input, body: string
 		}
 		report.applied += 1
 	}
+}
+
+// choice_probability returns how likely the answer's chosen option is. Clef's
+// own "confidence" field for a choice answer is a statistic of the shape of
+// the whole distribution, not the chance that the chosen option is right, so
+// the gate has to read the chosen option's probability instead. If a reply
+// omits the distribution, fall back to the reported confidence: it never
+// exceeds the top probability, so the fallback is conservative.
+choice_probability :: proc(ans: json.Object) -> f32 {
+	if probs, ok := ans["probabilities"].(json.Object); ok {
+		if v, vok := probs[jstr(ans["choice"])]; vok {
+			#partial switch x in v {
+			case json.Float:   return f32(x)
+			case json.Integer: return f32(x)
+			}
+		}
+	}
+	return jfloat(ans["confidence"])
 }
 
 valid_choice :: proc(value: string, options: []string) -> bool {

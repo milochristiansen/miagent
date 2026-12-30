@@ -9,8 +9,7 @@ fixture :: proc(t: ^testing.T) -> (store.Store, i64, i64, bool) {
 	st, err := store.store_open(":memory:")
 	if !testing.expectf(t, len(err) == 0, "store: %s", err) do return {}, 0, 0, false
 	account, aerr := store.store_insert_account(&st, store.Account_Input{
-		address = "milo@northstar.dev", display_name = "Milo", domain = "northstar.dev",
-		color = "#81a2be", inbox_path = "/tmp/Inbox", archive_path = "/tmp/archive",
+		address = "milo@northstar.dev", display_name = "Milo", inbox_path = "/tmp/Inbox", archive_path = "/tmp/archive",
 	})
 	if !testing.expectf(t, len(aerr) == 0, "account: %s", aerr) do return {}, 0, 0, false
 	thread, terr := store.store_insert_thread(&st, store.Thread_Input{

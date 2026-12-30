@@ -477,6 +477,73 @@ windows_1252 :: proc(c: u8) -> rune {
 	return rune(c)
 }
 
+// encoded_word_span matches one RFC 2047 encoded-word starting at start (which
+// must point at the "=?"), returning the index of the closing "?=" and whether
+// the word is well formed. It walks the "?" separators -- charset, encoding,
+// encoded-text -- instead of scanning for the first "?=" after "=?", because a
+// Q-encoded payload may begin with an escape: "=?utf-8?Q?=F0=9F=A6=86?=" has
+// "?=" inside the payload (the "=" of "=F0" after the encoding's "?"), which a
+// naive scan mistakes for the terminator. Every such subject (any Q-word whose
+// payload starts with an escape, i.e. a leading space or non-ASCII text) was
+// left undecoded and shown raw.
+encoded_word_span :: proc(value: string, start: int) -> (end: int, ok: bool) {
+	charset_end := strings.index_byte(value[start + 2:], '?')
+	if charset_end <= 0 do return 0, false
+	charset_end += start + 2
+	encoding_end := strings.index_byte(value[charset_end + 1:], '?')
+	if encoding_end < 0 do return 0, false
+	encoding_end += charset_end + 1
+	// Both fields are RFC 2047 tokens: no spaces or '='. Requiring that keeps
+	// stray "=?text?=" in a subject from being mistaken for an encoded-word.
+	if !encoded_word_token(value[start + 2:charset_end]) do return 0, false
+	if !encoded_word_token(value[charset_end + 1:encoding_end]) do return 0, false
+	text_end := strings.index(value[encoding_end + 1:], "?=")
+	if text_end < 0 do return 0, false
+	return encoding_end + 1 + text_end, true
+}
+
+// encoded_word_token reports whether value can be a charset or encoding field:
+// a non-empty run with no whitespace and no '='.
+encoded_word_token :: proc(value: string) -> bool {
+	if len(value) == 0 do return false
+	for i in 0 ..< len(value) {
+		c := value[i]
+		if c == '=' || c == ' ' || c == '\t' || c == '\r' || c == '\n' do return false
+	}
+	return true
+}
+
+// decode_encoded_word decodes the encoded-word that spans value[start:end + 2].
+decode_encoded_word :: proc(value: string, start, end: int) -> string {
+	charset_end := strings.index_byte(value[start + 2:], '?') + start + 2
+	encoding_end := strings.index_byte(value[charset_end + 1:], '?') + charset_end + 1
+	charset := value[start + 2:charset_end]
+	encoding := strings.to_lower(value[charset_end + 1:encoding_end])
+	defer delete(encoding)
+	payload := value[encoding_end + 1:end]
+
+	text: string
+	charset_warning: string
+	// "B" and "Q" are the transfer encodings RFC 2047 defines. Anything else
+	// keeps its payload as-is, which is what this parser has always done.
+	// An unsupported charset returns a warning alongside the raw text; a
+	// header value has nowhere to report it, so the warning is freed.
+	if encoding == "b" {
+		decoded_bytes, decode_err := base64.decode(payload)
+		if decode_err != nil do return strings.clone(value[start:end + 2])
+		text, charset_warning = decode_charset(string(decoded_bytes), charset)
+		delete(decoded_bytes)
+	} else if encoding == "q" {
+		qtext := quoted_printable_decode(payload, true)
+		text, charset_warning = decode_charset(qtext, charset)
+		delete(qtext)
+	} else {
+		text, charset_warning = decode_charset(payload, charset)
+	}
+	delete(charset_warning)
+	return text
+}
+
 decode_header :: proc(value: string) -> string {
 	if !strings.contains(value, "=?") do return strings.clone(value)
 	b := strings.builder_make()
@@ -489,37 +556,17 @@ decode_header :: proc(value: string) -> string {
 		}
 		start += i
 		strings.write_string(&b, value[i:start])
-		end := strings.index(value[start + 2:], "?=")
-		if end < 0 {
-			strings.write_string(&b, value[start:])
-			break
+		end, ok := encoded_word_span(value, start)
+		if !ok {
+			// Not an encoded-word: emit the "=?" literally and keep scanning so
+			// a later, well-formed word still decodes.
+			strings.write_string(&b, value[start:start + 2])
+			i = start + 2
+			continue
 		}
-		end += start + 2
-		encoded := value[start + 2:end]
-		fields := strings.split(encoded, "?")
-		if len(fields) >= 3 {
-			charset := fields[0]
-			encoding := strings.to_lower(fields[1])
-			defer delete(encoding)
-			payload := fields[2]
-			text: string
-			if encoding == "b" {
-				decoded_bytes, _ := base64.decode(payload)
-				text, _ = decode_charset(string(decoded_bytes), charset)
-				delete(decoded_bytes)
-			} else if encoding == "q" {
-				qtext := quoted_printable_decode(payload, true)
-				text, _ = decode_charset(qtext, charset)
-				delete(qtext)
-			} else {
-				text, _ = decode_charset(payload, charset)
-			}
-			strings.write_string(&b, text)
-			delete(text)
-		} else {
-			strings.write_string(&b, value[start:end + 2])
-		}
-		delete(fields)
+		text := decode_encoded_word(value, start, end)
+		strings.write_string(&b, text)
+		delete(text)
 		i = end + 2
 	}
 	return strings.to_string(b)

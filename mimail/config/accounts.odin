@@ -28,15 +28,11 @@ Server_Config :: struct {
 Identity_Config :: struct {
 	address:      string,
 	display_name: string,
-	signature_md: string,
 }
 
 Account_Config :: struct {
-	id:                     string,
 	address:                string,
 	display_name:           string,
-	domain:                 string,
-	color:                   string,
 	source:                 string, // "local" | "ssh"
 	ssh_host:               string,
 	ssh_user:               string,
@@ -115,21 +111,18 @@ accounts_load :: proc() -> (accounts: []Account_Config, server: Server_Config, n
 			return nil, {}, fmt.aprintf("%s account %d is not an object", path, i)
 		}
 		cfg := Account_Config{
-			color = "#81a2be",
 			scan_new = true,
 			scan_cur = true,
 			archive_max_bytes = DEFAULT_ARCHIVE_MAX_BYTES,
 			archive_min_free_bytes = DEFAULT_ARCHIVE_MIN_FREE_BYTES,
 		}
-		cfg.id = clone_string_field(obj, "id")
 		cfg.address = clone_string_field(obj, "address")
 		cfg.display_name = clone_string_field(obj, "display_name")
-		cfg.domain = clone_string_field(obj, "domain")
-		cfg.color = clone_or_default(obj, "color", "#81a2be")
+		// An account-level source is legacy: the server section wins. Release
+		// the legacy string at most once either way.
 		legacy_source := clone_string_field(obj, "source")
 		if len(server.source) > 0 {
 			cfg.source = strings.clone(server.source)
-			if len(legacy_source) > 0 do delete(legacy_source)
 		} else if len(legacy_source) > 0 {
 			cfg.source = legacy_source
 			legacy_source = ""
@@ -201,11 +194,10 @@ accounts_load :: proc() -> (accounts: []Account_Config, server: Server_Config, n
 				ident := Identity_Config{
 					address = clone_string_field(ident_obj, "address"),
 					display_name = clone_or_default(ident_obj, "display_name", cfg.display_name),
-					signature_md = clone_string_field(ident_obj, "signature_md"),
 				}
 				if len(ident.address) > 0 do append(&cfg.identities, ident)
 				else {
-					delete(ident.address); delete(ident.display_name); delete(ident.signature_md)
+					delete(ident.address); delete(ident.display_name)
 				}
 			}
 		}
@@ -240,11 +232,8 @@ clone_or_default :: proc(obj: json.Object, key, fallback: string) -> string {
 }
 
 account_destroy :: proc(cfg: ^Account_Config) {
-	delete(cfg.id)
 	delete(cfg.address)
 	delete(cfg.display_name)
-	delete(cfg.domain)
-	delete(cfg.color)
 	delete(cfg.source)
 	delete(cfg.ssh_host)
 	delete(cfg.ssh_user)
@@ -255,7 +244,6 @@ account_destroy :: proc(cfg: ^Account_Config) {
 	for &ident in cfg.identities {
 		delete(ident.address)
 		delete(ident.display_name)
-		delete(ident.signature_md)
 	}
 	delete(cfg.identities)
 	cfg^ = {}

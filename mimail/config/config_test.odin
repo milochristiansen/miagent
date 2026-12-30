@@ -28,6 +28,13 @@ test_save_and_load_config :: proc(t: ^testing.T) {
 	cfg.quiet_end = strings.clone("07:00")
 	cfg.system_notifications = false
 	cfg.sync_minutes = 15
+	cfg.model = Model_Selection{
+		provider = strings.clone("opencode-go"),
+		model = strings.clone("glm-5.3"),
+		effort = strings.clone("high"),
+	}
+	cfg.brief_model = strings.clone("opencode-go/gpt-5.6-luna")
+	cfg.proofread_model = strings.clone("opencode-go/glm-5.3")
 	testing.expect_value(t, save(cfg), "")
 	destroy(&cfg)
 
@@ -38,4 +45,9 @@ test_save_and_load_config :: proc(t: ^testing.T) {
 	testing.expect_value(t, loaded.quiet_start, "22:00")
 	testing.expect_value(t, loaded.quiet_end, "07:00")
 	testing.expect_value(t, loaded.sync_minutes, 15)
+	testing.expect_value(t, loaded.model.provider, "opencode-go")
+	testing.expect_value(t, loaded.model.model, "glm-5.3")
+	testing.expect_value(t, loaded.model.effort, "high")
+	testing.expect_value(t, loaded.brief_model, "opencode-go/gpt-5.6-luna")
+	testing.expect_value(t, loaded.proofread_model, "opencode-go/glm-5.3")
 }

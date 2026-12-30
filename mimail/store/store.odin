@@ -19,8 +19,6 @@ time_to_now :: proc() -> i64 {
 Account_Input :: struct {
 	address:                string,
 	display_name:           string,
-	domain:                 string,
-	color:                   string,
 	source:                 string, // local | ssh
 	ssh_host:               string,
 	ssh_user:               string,
@@ -48,6 +46,10 @@ Message_Input :: struct {
 	subject:     string,
 	from_json:   string,
 	to_json:     string,
+	cc_json:     string,
+	message_id:  string,
+	in_reply_to: string,
+	references:  string,
 	received_at: i64,
 	snippet:     string,
 	body_text:   string,
@@ -131,7 +133,43 @@ store_open :: proc(path: string) -> (store: Store, err: string) {
 		store_close(&store)
 		return {}, fmt.aprintf("applying schema v7: %s", e)
 	}
+	if e := db_exec(store.db, SCHEMA_V8_META); len(e) > 0 {
+		store_close(&store)
+		return {}, fmt.aprintf("applying schema v8 meta: %s", e)
+	}
+	if e := migrate_v8(&store); len(e) > 0 {
+		store_close(&store)
+		return {}, fmt.aprintf("applying schema v8 drops: %s", e)
+	}
 	return store, ""
+}
+
+// migrate_v8 drops the columns removed from SCHEMA_V1 for databases created
+// before V8. SQLite has no DROP COLUMN IF EXISTS, so each drop is guarded by a
+// pragma_table_info lookup; the step is idempotent and safe on every open.
+migrate_v8 :: proc(store: ^Store) -> string {
+	for drop in DROPPED_COLUMNS_V8 {
+		exists, err := column_exists(store, drop.table, drop.column)
+		if len(err) > 0 do return err
+		if !exists do continue
+		stmt, prep_err := stmt_prepare(store.db, fmt.tprintf("ALTER TABLE %s DROP COLUMN %s", drop.table, drop.column))
+		if len(prep_err) > 0 do return prep_err
+		defer stmt_finalize(&stmt)
+		if rc := stmt_step(stmt); rc != SQLITE_DONE do return db_errmsg(store.db)
+	}
+	return ""
+}
+
+column_exists :: proc(store: ^Store, table, column: string) -> (exists: bool, err: string) {
+	stmt, prep_err := stmt_prepare(store.db, `SELECT 1 FROM pragma_table_info(?) WHERE name = ? LIMIT 1`)
+	if len(prep_err) > 0 do return false, prep_err
+	defer stmt_finalize(&stmt)
+	stmt_bind_text(stmt, 1, table)
+	stmt_bind_text(stmt, 2, column)
+	rc := stmt_step(stmt)
+	if rc == SQLITE_ROW do return true, ""
+	if rc != SQLITE_DONE do return false, db_errmsg(store.db)
+	return false, ""
 }
 
 store_close :: proc(store: ^Store) {
@@ -154,26 +192,24 @@ store_insert_account :: proc(store: ^Store, input: Account_Input) -> (id: i64, e
 	}
 	stmt, prep_err := stmt_prepare(store.db, `
 		INSERT INTO accounts
-			(address, display_name, domain, color, source, ssh_host, ssh_user,
+			(address, display_name, source, ssh_host, ssh_user,
 			 inbox_path, archive_path, scan_new, scan_cur,
 			 archive_max_bytes, archive_min_free_bytes)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
 	if len(prep_err) > 0 do return 0, prep_err
 	defer stmt_finalize(&stmt)
 
 	stmt_bind_text(stmt, 1, input.address)
 	stmt_bind_text(stmt, 2, input.display_name)
-	stmt_bind_text(stmt, 3, input.domain)
-	stmt_bind_text(stmt, 4, input.color)
-	stmt_bind_text(stmt, 5, source)
-	stmt_bind_text(stmt, 6, input.ssh_host)
-	stmt_bind_text(stmt, 7, input.ssh_user)
-	stmt_bind_text(stmt, 8, input.inbox_path)
-	stmt_bind_text(stmt, 9, input.archive_path)
-	stmt_bind_i64(stmt, 10, scan_new ? 1 : 0)
-	stmt_bind_i64(stmt, 11, scan_cur ? 1 : 0)
-	stmt_bind_i64(stmt, 12, max_bytes)
-	stmt_bind_i64(stmt, 13, min_free)
+	stmt_bind_text(stmt, 3, source)
+	stmt_bind_text(stmt, 4, input.ssh_host)
+	stmt_bind_text(stmt, 5, input.ssh_user)
+	stmt_bind_text(stmt, 6, input.inbox_path)
+	stmt_bind_text(stmt, 7, input.archive_path)
+	stmt_bind_i64(stmt, 8, scan_new ? 1 : 0)
+	stmt_bind_i64(stmt, 9, scan_cur ? 1 : 0)
+	stmt_bind_i64(stmt, 10, max_bytes)
+	stmt_bind_i64(stmt, 11, min_free)
 	if rc := stmt_step(stmt); rc != SQLITE_DONE {
 		return 0, db_errmsg(store.db)
 	}
@@ -198,7 +234,7 @@ store_upsert_account :: proc(store: ^Store, input: Account_Input) -> (id: i64, e
 		scan_cur = true
 	}
 	stmt, prep_err := stmt_prepare(store.db, `
-		UPDATE accounts SET display_name = ?, domain = ?, color = ?, source = ?,
+		UPDATE accounts SET display_name = ?, source = ?,
 		       ssh_host = ?, ssh_user = ?, inbox_path = ?, archive_path = ?,
 		       scan_new = ?, scan_cur = ?, archive_max_bytes = ?,
 		       archive_min_free_bytes = ?, enabled = 1
@@ -206,18 +242,16 @@ store_upsert_account :: proc(store: ^Store, input: Account_Input) -> (id: i64, e
 	if len(prep_err) > 0 do return 0, prep_err
 	defer stmt_finalize(&stmt)
 	stmt_bind_text(stmt, 1, input.display_name)
-	stmt_bind_text(stmt, 2, input.domain)
-	stmt_bind_text(stmt, 3, input.color)
-	stmt_bind_text(stmt, 4, source)
-	stmt_bind_text(stmt, 5, input.ssh_host)
-	stmt_bind_text(stmt, 6, input.ssh_user)
-	stmt_bind_text(stmt, 7, input.inbox_path)
-	stmt_bind_text(stmt, 8, input.archive_path)
-	stmt_bind_i64(stmt, 9, scan_new ? 1 : 0)
-	stmt_bind_i64(stmt, 10, scan_cur ? 1 : 0)
-	stmt_bind_i64(stmt, 11, max_bytes)
-	stmt_bind_i64(stmt, 12, min_free)
-	stmt_bind_i64(stmt, 13, existing_id)
+	stmt_bind_text(stmt, 2, source)
+	stmt_bind_text(stmt, 3, input.ssh_host)
+	stmt_bind_text(stmt, 4, input.ssh_user)
+	stmt_bind_text(stmt, 5, input.inbox_path)
+	stmt_bind_text(stmt, 6, input.archive_path)
+	stmt_bind_i64(stmt, 7, scan_new ? 1 : 0)
+	stmt_bind_i64(stmt, 8, scan_cur ? 1 : 0)
+	stmt_bind_i64(stmt, 9, max_bytes)
+	stmt_bind_i64(stmt, 10, min_free)
+	stmt_bind_i64(stmt, 11, existing_id)
 	if rc := stmt_step(stmt); rc != SQLITE_DONE do return 0, db_errmsg(store.db)
 	return existing_id, ""
 }
@@ -247,9 +281,10 @@ store_insert_message :: proc(store: ^Store, input: Message_Input) -> (id: i64, i
 	stmt, prep_err := stmt_prepare(store.db, `
 		INSERT OR IGNORE INTO messages
 			(account_id, thread_id, raw_sha256, raw_path, subject, from_json,
-			 to_json, received_at, snippet, body_text, body_html, has_html,
+			 to_json, cc_json, message_id, in_reply_to, references_,
+			 received_at, snippet, body_text, body_html, has_html,
 			 has_attachments, parse_error, is_read)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
 	if len(prep_err) > 0 do return 0, false, prep_err
 	defer stmt_finalize(&stmt)
 
@@ -260,14 +295,18 @@ store_insert_message :: proc(store: ^Store, input: Message_Input) -> (id: i64, i
 	stmt_bind_text(stmt, 5, input.subject)
 	stmt_bind_text(stmt, 6, input.from_json)
 	stmt_bind_text(stmt, 7, input.to_json)
-	stmt_bind_i64(stmt, 8, input.received_at)
-	stmt_bind_text(stmt, 9, input.snippet)
-	stmt_bind_text(stmt, 10, input.body_text)
-	stmt_bind_text(stmt, 11, input.body_html)
-	stmt_bind_i64(stmt, 12, input.has_html ? 1 : 0)
-	stmt_bind_i64(stmt, 13, input.has_attachments ? 1 : 0)
-	stmt_bind_text(stmt, 14, input.parse_error)
-	stmt_bind_i64(stmt, 15, input.is_read ? 1 : 0)
+	stmt_bind_text(stmt, 8, input.cc_json)
+	stmt_bind_text(stmt, 9, input.message_id)
+	stmt_bind_text(stmt, 10, input.in_reply_to)
+	stmt_bind_text(stmt, 11, input.references)
+	stmt_bind_i64(stmt, 12, input.received_at)
+	stmt_bind_text(stmt, 13, input.snippet)
+	stmt_bind_text(stmt, 14, input.body_text)
+	stmt_bind_text(stmt, 15, input.body_html)
+	stmt_bind_i64(stmt, 16, input.has_html ? 1 : 0)
+	stmt_bind_i64(stmt, 17, input.has_attachments ? 1 : 0)
+	stmt_bind_text(stmt, 18, input.parse_error)
+	stmt_bind_i64(stmt, 19, input.is_read ? 1 : 0)
 	if rc := stmt_step(stmt); rc != SQLITE_DONE {
 		return 0, false, db_errmsg(store.db)
 	}
@@ -720,6 +759,8 @@ Message_Detail :: struct {
 	message_id:       string,
 	in_reply_to:      string,
 	references:       string,
+	// raw_path is the archived original message (.eml) when one was kept.
+	raw_path: string,
 }
 
 message_detail_destroy :: proc(m: ^Message_Detail) {
@@ -733,6 +774,7 @@ message_detail_destroy :: proc(m: ^Message_Detail) {
 	delete(m.message_id)
 	delete(m.in_reply_to)
 	delete(m.references)
+	delete(m.raw_path)
 	m^ = {}
 }
 
@@ -741,7 +783,8 @@ store_get_message :: proc(store: ^Store, id: i64) -> (row: Message_Detail, found
 		SELECT id, thread_id, account_id, subject, from_json, to_json, cc_json,
 		       received_at, snippet, body_text, COALESCE(body_html, ''), has_html,
 		       is_read, is_archived, is_trashed, has_attachments,
-		       COALESCE(message_id, ''), COALESCE(in_reply_to, ''), COALESCE(references_, '')
+		       COALESCE(message_id, ''), COALESCE(in_reply_to, ''), COALESCE(references_, ''),
+		       COALESCE(raw_path, '')
 		FROM messages WHERE id = ?`)
 	if len(prep_err) > 0 do return {}, false, prep_err
 	defer stmt_finalize(&stmt)
@@ -769,6 +812,7 @@ store_get_message :: proc(store: ^Store, id: i64) -> (row: Message_Detail, found
 		message_id = stmt_column_text(stmt, 16),
 		in_reply_to = stmt_column_text(stmt, 17),
 		references = stmt_column_text(stmt, 18),
+		raw_path = stmt_column_text(stmt, 19),
 	}, true, ""
 }
 
@@ -1865,10 +1909,11 @@ brief_items_destroy :: proc(items: ^[]Brief_Item) {
 
 store_brief_items :: proc(store: ^Store, account_id: i64, day_start, day_end: i64) -> (items: []Brief_Item, err: string) {
 	stmt, prep_err := stmt_prepare(store.db, `
-		SELECT m.id, m.subject, d.priority, COALESCE(d.summary, ''), COALESCE(d.reason, ''),
-		       m.received_at, d.needs_action
-		FROM messages m JOIN decisions d ON d.message_id = m.id
-		WHERE (? = 0 OR m.account_id = ?) AND m.is_trashed = 0 AND d.priority <> 'noise'
+		SELECT m.id, m.subject, COALESCE(d.priority, ''), COALESCE(d.summary, ''), COALESCE(d.reason, ''),
+		       m.received_at, COALESCE(d.needs_action, 0)
+		FROM messages m LEFT JOIN decisions d ON d.message_id = m.id
+		WHERE (? = 0 OR m.account_id = ?) AND m.is_trashed = 0
+		  AND (d.priority IS NULL OR d.priority <> 'noise')
 		  AND m.received_at >= ? AND m.received_at < ?
 		ORDER BY m.received_at ASC, m.id ASC`)
 	if len(prep_err) > 0 do return nil, prep_err
@@ -2308,13 +2353,11 @@ Identity_Row :: struct {
 	account_id:   i64,
 	address:      string,
 	display_name: string,
-	signature_md: string,
 }
 
 identity_row_destroy :: proc(row: ^Identity_Row) {
 	delete(row.address)
 	delete(row.display_name)
-	delete(row.signature_md)
 	row^ = {}
 }
 
@@ -2324,7 +2367,7 @@ identity_rows_destroy :: proc(rows: ^[]Identity_Row) {
 	rows^ = nil
 }
 
-store_ensure_identity :: proc(store: ^Store, account_id: i64, address, display_name: string, signature_md: string = "") -> (id: i64, err: string) {
+store_ensure_identity :: proc(store: ^Store, account_id: i64, address, display_name: string) -> (id: i64, err: string) {
 	stmt, prep_err := stmt_prepare(store.db, `
 		SELECT id FROM identities WHERE account_id = ? AND address = ? LIMIT 1`)
 	if len(prep_err) > 0 do return 0, prep_err
@@ -2336,36 +2379,32 @@ store_ensure_identity :: proc(store: ^Store, account_id: i64, address, display_n
 		stmt_finalize(&stmt)
 		update, uerr := stmt_prepare(store.db, `
 			UPDATE identities SET
-				display_name = CASE WHEN ? != '' THEN ? ELSE display_name END,
-				signature_md = CASE WHEN ? != '' THEN ? ELSE signature_md END
+				display_name = CASE WHEN ? != '' THEN ? ELSE display_name END
 			WHERE id = ?`)
 		if len(uerr) > 0 do return id, uerr
 		defer stmt_finalize(&update)
 		stmt_bind_text(update, 1, display_name)
 		stmt_bind_text(update, 2, display_name)
-		stmt_bind_text(update, 3, signature_md)
-		stmt_bind_text(update, 4, signature_md)
-		stmt_bind_i64(update, 5, id)
+		stmt_bind_i64(update, 3, id)
 		if rc := stmt_step(update); rc != SQLITE_DONE do return id, db_errmsg(store.db)
 		return id, ""
 	}
 	stmt_finalize(&stmt)
 	insert, ierr := stmt_prepare(store.db, `
-		INSERT INTO identities (account_id, address, display_name, signature_md)
-		VALUES (?, ?, ?, ?)`)
+		INSERT INTO identities (account_id, address, display_name)
+		VALUES (?, ?, ?)`)
 	if len(ierr) > 0 do return 0, ierr
 	defer stmt_finalize(&insert)
 	stmt_bind_i64(insert, 1, account_id)
 	stmt_bind_text(insert, 2, address)
 	stmt_bind_text(insert, 3, display_name)
-	stmt_bind_text(insert, 4, signature_md)
 	if rc := stmt_step(insert); rc != SQLITE_DONE do return 0, db_errmsg(store.db)
 	return db_last_insert_rowid(store.db), ""
 }
 
 store_list_all_identities :: proc(store: ^Store) -> (rows: []Identity_Row, err: string) {
 	stmt, prep_err := stmt_prepare(store.db, `
-		SELECT id, COALESCE(account_id, 0), address, display_name, COALESCE(signature_md, '')
+		SELECT id, COALESCE(account_id, 0), address, display_name
 		FROM identities ORDER BY account_id, id`)
 	if len(prep_err) > 0 do return nil, prep_err
 	defer stmt_finalize(&stmt)
@@ -2383,7 +2422,6 @@ store_list_all_identities :: proc(store: ^Store) -> (rows: []Identity_Row, err: 
 			account_id = stmt_column_i64(stmt, 1),
 			address = stmt_column_text(stmt, 2),
 			display_name = stmt_column_text(stmt, 3),
-			signature_md = stmt_column_text(stmt, 4),
 		})
 	}
 	return out[:], ""
@@ -2391,7 +2429,7 @@ store_list_all_identities :: proc(store: ^Store) -> (rows: []Identity_Row, err: 
 
 store_list_identities :: proc(store: ^Store, account_id: i64) -> (rows: []Identity_Row, err: string) {
 	stmt, prep_err := stmt_prepare(store.db, `
-		SELECT id, COALESCE(account_id, 0), address, display_name, COALESCE(signature_md, '')
+		SELECT id, COALESCE(account_id, 0), address, display_name
 		FROM identities WHERE account_id = ? OR account_id IS NULL ORDER BY id`)
 	if len(prep_err) > 0 do return nil, prep_err
 	defer stmt_finalize(&stmt)
@@ -2410,7 +2448,6 @@ store_list_identities :: proc(store: ^Store, account_id: i64) -> (rows: []Identi
 			account_id = stmt_column_i64(stmt, 1),
 			address = stmt_column_text(stmt, 2),
 			display_name = stmt_column_text(stmt, 3),
-			signature_md = stmt_column_text(stmt, 4),
 		})
 	}
 	return out[:], ""

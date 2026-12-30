@@ -83,8 +83,8 @@ previous_date :: proc() -> string {
 	return local_date_at(start - 1)
 }
 
-generate :: proc(st: ^store.Store, account_id: i64, account_name, project_dir: string) -> (body_md, model, err: string) {
-	return generate_with(st, account_id, account_name, project_dir, default_completion, nil, true)
+generate :: proc(st: ^store.Store, account_id: i64, account_name, project_dir: string, model_ref := "") -> (body_md, model, err: string) {
+	return generate_with(st, account_id, account_name, project_dir, default_completion, nil, true, model_ref)
 }
 
 generate_deterministic :: proc(st: ^store.Store, account_id: i64, account_name: string) -> (body_md, err: string) {
@@ -99,6 +99,7 @@ generate_with :: proc(
 	complete: Completion,
 	user_data: rawptr,
 	use_model: bool,
+	model_ref := "",
 ) -> (body_md, model, err: string) {
 	now_unix := time.to_unix_seconds(time.now())
 	day_start, day_end := local_day_bounds(now_unix)
@@ -169,8 +170,7 @@ generate_with :: proc(
 		}
 		data := strings.to_string(ctx_b)
 		if len(data) > 0 {
-			model = os.get_env("MIMAIL_BRIEF_MODEL", context.temp_allocator)
-			if len(model) == 0 do model = "configured"
+			model = len(model_ref) > 0 ? model_ref : "configured"
 			text, cerr, usage := complete(project_dir, model, SYSTEM_PROMPT, data, 500, user_data)
 			if len(cerr) == 0 {
 				if uerr2 := store.store_record_model_usage(st, "brief", model,
@@ -207,11 +207,11 @@ write_section :: proc(b: ^strings.Builder, title: string, items: []store.Brief_I
 	strings.write_string(b, fmt.tprintf("## %s\n\n", title))
 	for item in items {
 		label := item.priority
-		if len(label) == 0 do label = "normal"
+		if len(label) == 0 do label = "untriaged"
 		line := fmt.aprintf("- **%s** %s", label, item.subject)
 		strings.write_string(b, line)
 		delete(line)
-		if len(item.summary) > 0 {
+		if len(item.summary) > 0 && item.summary != item.subject {
 			strings.write_string(b, " — ")
 			strings.write_string(b, item.summary)
 		} else if len(item.reason) > 0 {
@@ -234,8 +234,8 @@ input_hash :: proc(body: string) -> string {
 	return strings.clone(string(encoded))
 }
 
-generate_and_save :: proc(st: ^store.Store, account_id: i64, account_name, project_dir: string) -> (body, model, err: string) {
-	body, model, err = generate(st, account_id, account_name, project_dir)
+generate_and_save :: proc(st: ^store.Store, account_id: i64, account_name, project_dir: string, model_ref := "") -> (body, model, err: string) {
+	body, model, err = generate(st, account_id, account_name, project_dir, model_ref)
 	if len(err) > 0 do return
 	date := local_date()
 	hash := input_hash(body)

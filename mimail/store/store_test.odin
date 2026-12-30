@@ -1,6 +1,7 @@
 package store
 
 import "core:fmt"
+import "core:os"
 import "core:testing"
 
 @(test)
@@ -12,8 +13,6 @@ test_store_roundtrip_and_search :: proc(t: ^testing.T) {
 	account, aerr := store_insert_account(&s, Account_Input{
 		address = "milo@northstar.dev",
 		display_name = "Milo",
-		domain = "northstar.dev",
-		color = "#81a2be",
 		inbox_path = "/tmp/mail/Inbox",
 		archive_path = "/tmp/mail/archive",
 	})
@@ -76,8 +75,7 @@ test_mail_host_store_operations :: proc(t: ^testing.T) {
 	defer store_close(&s)
 
 	account, _ := store_insert_account(&s, Account_Input{
-		address = "milo@northstar.dev", display_name = "Milo", domain = "northstar.dev",
-		color = "#81a2be", inbox_path = "/tmp/Inbox", archive_path = "/tmp/archive",
+		address = "milo@northstar.dev", display_name = "Milo", inbox_path = "/tmp/Inbox", archive_path = "/tmp/archive",
 	})
 	thread, _ := store_insert_thread(&s, Thread_Input{
 		account_id = account, subject_norm = "deploy failed", last_message_at = 10,
@@ -206,8 +204,7 @@ test_agent_sessions_and_drafts :: proc(t: ^testing.T) {
 	if !testing.expectf(t, len(err) == 0, "store: %s", err) do return
 	defer store_close(&s)
 	account, _ := store_insert_account(&s, Account_Input{
-		address = "milo@northstar.dev", display_name = "Milo", domain = "northstar.dev",
-		color = "#81a2be", inbox_path = "/tmp/Inbox", archive_path = "/tmp/archive",
+		address = "milo@northstar.dev", display_name = "Milo", inbox_path = "/tmp/Inbox", archive_path = "/tmp/archive",
 	})
 	session, serr := store_create_agent_session(&s, "First", "fake")
 	testing.expect_value(t, serr, "")
@@ -240,8 +237,6 @@ test_account_upsert_keeps_source_fields :: proc(t: ^testing.T) {
 	input := Account_Input{
 		address = "test@rsnotifier.com",
 		display_name = "Test",
-		domain = "rsnotifier.com",
-		color = "#81a2be",
 		source = "ssh",
 		ssh_host = "ssh.rsnotifier.com",
 		ssh_user = "mimail",
@@ -277,8 +272,7 @@ test_label_filter_returns_inbox_messages :: proc(t: ^testing.T) {
 	if !testing.expectf(t, len(err) == 0, "store_open: %s", err) do return
 	defer store_close(&s)
 	account, _ := store_insert_account(&s, Account_Input{
-		address = "label@example.test", display_name = "Label", domain = "example.test",
-		color = "#fff", inbox_path = "/tmp/in", archive_path = "/tmp/arc",
+		address = "label@example.test", display_name = "Label", inbox_path = "/tmp/in", archive_path = "/tmp/arc",
 	})
 	thread, _ := store_insert_thread(&s, Thread_Input{
 		account_id = account, subject_norm = "filter me", last_message_at = 10,
@@ -308,8 +302,7 @@ test_search_quotes_fts_syntax :: proc(t: ^testing.T) {
 	if !testing.expectf(t, len(err) == 0, "store_open: %s", err) do return
 	defer store_close(&s)
 	account, _ := store_insert_account(&s, Account_Input{
-		address = "search@example.test", display_name = "Search", domain = "example.test",
-		color = "#fff", inbox_path = "/tmp/in", archive_path = "/tmp/arc",
+		address = "search@example.test", display_name = "Search", inbox_path = "/tmp/in", archive_path = "/tmp/arc",
 	})
 	thread, _ := store_insert_thread(&s, Thread_Input{
 		account_id = account, subject_norm = "hyphen", last_message_at = 10,
@@ -337,8 +330,7 @@ test_attachment_rows_roundtrip :: proc(t: ^testing.T) {
 	if !testing.expectf(t, len(err) == 0, "store_open: %s", err) do return
 	defer store_close(&s)
 	account, _ := store_insert_account(&s, Account_Input{
-		address = "milo@northstar.dev", display_name = "Milo", domain = "northstar.dev",
-		color = "#81a2be", inbox_path = "/tmp/Inbox", archive_path = "/tmp/archive",
+		address = "milo@northstar.dev", display_name = "Milo", inbox_path = "/tmp/Inbox", archive_path = "/tmp/archive",
 	})
 	thread, _ := store_insert_thread(&s, Thread_Input{
 		account_id = account, subject_norm = "files", last_message_at = 1, message_count = 1, unread_count = 0,
@@ -374,8 +366,7 @@ test_unified_inbox_spans_accounts :: proc(t: ^testing.T) {
 	defer store_close(&s)
 	for address, i in ([]string{"one@example.com", "two@example.com"}) {
 		account, _ := store_insert_account(&s, Account_Input{
-			address = address, display_name = address, domain = "example.com",
-			color = "#81a2be", inbox_path = "/tmp/Inbox", archive_path = "/tmp/archive",
+			address = address, display_name = address, inbox_path = "/tmp/Inbox", archive_path = "/tmp/archive",
 		})
 		thread, _ := store_insert_thread(&s, Thread_Input{
 			account_id = account, subject_norm = "hello", last_message_at = i64(i + 1),
@@ -402,8 +393,7 @@ test_draft_list_status_and_delete :: proc(t: ^testing.T) {
 	if !testing.expectf(t, len(err) == 0, "store_open: %s", err) do return
 	defer store_close(&s)
 	account, _ := store_insert_account(&s, Account_Input{
-		address = "milo@example.com", display_name = "Milo", domain = "example.com",
-		color = "#81a2be", inbox_path = "/tmp/Inbox", archive_path = "/tmp/archive",
+		address = "milo@example.com", display_name = "Milo", inbox_path = "/tmp/Inbox", archive_path = "/tmp/archive",
 	})
 	id, derr := store_create_draft(&s, account, 0, "Hello", "Body", "agent")
 	if !testing.expectf(t, len(derr) == 0, "create draft: %s", derr) do return
@@ -420,4 +410,90 @@ test_draft_list_status_and_delete :: proc(t: ^testing.T) {
 	testing.expect_value(t, aerr, "")
 	testing.expect_value(t, len(after), 0)
 	testing.expect_value(t, store_delete_draft(&s, id), "")
+}
+
+// A message the classifier has not reached yet still belongs in the brief:
+// it is unread mail in the inbox, not quietly dropped.
+@(test)
+test_brief_items_include_undecided_mail :: proc(t: ^testing.T) {
+	s, err := store_open(":memory:")
+	if !testing.expectf(t, len(err) == 0, "store_open: %s", err) do return
+	defer store_close(&s)
+	account, _ := store_insert_account(&s, Account_Input{
+		address = "milo@example.com", display_name = "Milo", inbox_path = "/tmp/Inbox", archive_path = "/tmp/archive",
+	})
+	thread, _ := store_insert_thread(&s, Thread_Input{
+		account_id = account, subject_norm = "brief", last_message_at = 200,
+		message_count = 3, unread_count = 3,
+	})
+	inputs := [?]Message_Input{
+		{account_id = account, thread_id = thread, raw_sha256 = "b-undecided", raw_path = "/tmp/r1",
+		 subject = "Undecided", from_json = "[]", to_json = "[]", received_at = 100},
+		{account_id = account, thread_id = thread, raw_sha256 = "b-noise", raw_path = "/tmp/r2",
+		 subject = "Noise", from_json = "[]", to_json = "[]", received_at = 150},
+		{account_id = account, thread_id = thread, raw_sha256 = "b-urgent", raw_path = "/tmp/r3",
+		 subject = "Urgent", from_json = "[]", to_json = "[]", received_at = 200},
+	}
+	ids: [len(inputs)]i64
+	for inp, i in inputs {
+		id, _, merr := store_insert_message(&s, inp)
+		if !testing.expectf(t, len(merr) == 0, "insert message: %s", merr) do return
+		ids[i] = id
+	}
+	if !testing.expect_value(t, store_set_model_decision(&s, ids[1], "noise", "marketing",
+		false, "Ad", "Marketing", "clef", 0.9), "") {
+		return
+	}
+	if !testing.expect_value(t, store_set_model_decision(&s, ids[2], "urgent", "ops",
+		true, "Outage", "Production down", "clef", 0.9), "") {
+		return
+	}
+
+	items, ierr := store_brief_items(&s, account, 50, 250)
+	defer brief_items_destroy(&items)
+	if !testing.expectf(t, len(ierr) == 0, "brief items: %s", ierr) do return
+	if !testing.expect_value(t, len(items), 2) do return
+	testing.expect_value(t, items[0].subject, "Undecided")
+	testing.expect_value(t, items[0].priority, "")
+	testing.expect_value(t, items[1].subject, "Urgent")
+	testing.expect_value(t, items[1].priority, "urgent")
+}
+
+// A database created before V8 keeps its old columns until store_open drops
+// them; the migration is guarded so it is a no-op on later opens.
+@(test)
+test_open_drops_dead_columns_once :: proc(t: ^testing.T) {
+	path := fmt.tprintf("/tmp/mimail-migrate-%d.db", os.get_pid())
+	os.remove_all(path)
+	defer os.remove_all(path)
+
+	// Build a V1-shaped database by hand, then open it through the store.
+	legacy, oerr := db_open(path)
+	if !testing.expectf(t, len(oerr) == 0, "db_open: %s", oerr) do return
+	if e := db_exec(legacy, SCHEMA_V1); len(e) > 0 do return
+	if e := db_exec(legacy, `ALTER TABLE accounts ADD COLUMN last_sync_at INTEGER`); len(e) > 0 do return
+	if e := db_exec(legacy, `ALTER TABLE messages ADD COLUMN is_starred INTEGER NOT NULL DEFAULT 0`); len(e) > 0 do return
+	if e := db_exec(legacy, `INSERT INTO accounts(address, display_name, source, inbox_path, archive_path, archive_max_bytes, archive_min_free_bytes) VALUES('a@example.test', 'A', 'local', '/in', '/arch', 1, 1)`); len(e) > 0 do return
+	db_close(&legacy)
+
+	st, err := store_open(path)
+	if !testing.expectf(t, len(err) == 0, "store_open: %s", err) do return
+	// Opening twice must not fail once the columns are gone.
+	store_close(&st)
+	st, err = store_open(path)
+	if !testing.expectf(t, len(err) == 0, "reopen: %s", err) do return
+	defer store_close(&st)
+
+	exists, cerr := column_exists(&st, "accounts", "last_sync_at")
+	testing.expect_value(t, cerr, "")
+	testing.expect(t, !exists)
+	exists, _ = column_exists(&st, "messages", "is_starred")
+	testing.expect(t, !exists)
+
+	accounts, aerr := store_list_accounts(&st)
+	defer account_rows_destroy(accounts)
+	testing.expect_value(t, aerr, "")
+	if testing.expect_value(t, len(accounts), 1) {
+		testing.expect_value(t, accounts[0].address, "a@example.test")
+	}
 }
