@@ -39,7 +39,7 @@ You will need a few things to be installed to build and run this project.
 To start, you will need compilers for the main program and its dependencies:
 
 * Odin dev-2026-08 or newer
-* Zig 0.16.x
+* Zig 0.17.x
 * A C compiler
 
 You will also need the following libraries installed:
@@ -68,18 +68,20 @@ by hand.
 
 Once you have what you think is everything you need, you can run `make all` to build all the core binaries. Assuming
 that doesn't spew errors all over the place, run `make install` to copy the required files to `~/.config/miagent`,
-install symlinks to the binaries in `~/.local/bin`, and add a .desktop file for the GUI as well as required icons.
-You can run `make uninstall` to delete the symlinks, .desktop file, and icons, but the main install directory will be
-left alone.
+install symlinks to the binaries in `~/.local/bin`, and add .desktop files for both GUIs (MiAgent Desktop and MiMail)
+as well as the required icons. Both entries currently share the bundled MiAgent icon. You can run `make uninstall` to
+delete the symlinks, .desktop files, and icons, but the main install directory will be left alone.
 
-Once you have run the install, you should be able to run the GUI via `miagent-desktop` or the CLI via `miagent`. They
-share settings, sessions, nearly everything really.
+Once you have run the install, you should be able to run the GUIs via `miagent-desktop` and `mimail`, or the CLI via
+`miagent`. They share settings, sessions, nearly everything really.
 
 
 ## Configuring
 
-There should be a `.env` file in `~/.config/miagent/`. Edit this file to taste. Make sure to set model name, API key,
-reasoning level, etc!
+There should be a `.env` file in `~/.config/miagent/`. Edit this file to taste. Create
+`models.json` (see `models.json.example`) with providers, models, and context sizes, and put
+provider API keys in `.env`. The active model and reasoning effort are chosen per app or
+per session (desktop composer pills, `--model` on the CLI) and never live in `models.json`.
 
 Some of the variables you can set here are for default tools, others are only relevant to the CLI. All variables in this
 file are loaded into the harness environment, and passed along to tools and the like.

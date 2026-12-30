@@ -1,4 +1,9 @@
 
+## Note To Agents
+
+There is a very good chance that if you are working on this project you yourself are a running instance of MiAgent.
+Normally this won't matter, but sometimes a bug will crop up that can make this useful to know.
+
 
 ## Development aids
 
@@ -81,9 +86,16 @@ MIMAIL_DATA_DIR=/tmp/mimail-data MIMAIL_VIEW=agent \
   MIMAIL_AGENT_PROMPT='Read the selected message and label it reviewed' ./build/mimail
 ```
 
-Model triage/brief overrides:
+Decision-model triage/budget overrides (MiMail's chat/brief/proofread model
+selection lives in `<MIAGENT_CONFIG_DIR>/mimail/config.json`):
 ```sh
-MIMAIL_TRIAGE_MODEL=... MIMAIL_BRIEF_MODEL=... MIMAIL_DAILY_TOKEN_BUDGET=500000 ./build/mimail
+MIMAIL_TRIAGE_MODEL=... MIMAIL_DAILY_TOKEN_BUDGET=500000 ./build/mimail
+```
+
+Open the composer's model selector on launch (dev aid, both apps support it):
+```sh
+MIAGENT_MODEL_MENU=model MIAGENT_SCREENSHOT=/tmp/miagent.ppm ./build/miagent-desktop
+MIMAIL_MODEL_MENU=model MIMAIL_SCREENSHOT=/tmp/mimail.ppm ./build/mimail
 ```
 
 Open one shell drawer at launch (handy with `MIAGENT_SCREENSHOT`):
@@ -138,9 +150,10 @@ src/
   details.odin    behind-the-scenes session/config/tools/details page
   filepicker.odin async portal folder/multi-file picker child process + fallback path entry
   audio.odin      turn-end tone via dlopen'd ALSA + terminal-bell fallback
-  gui_config.odin window metrics + known projects in gui.json
+  gui_config.odin window metrics, known projects, model selection in gui.json
   portal.c       XDG Desktop Portal FileChooser D-Bus/GIO shim
   conversation.odin  transcript renderer, composer, prompt attachment chips
+  model_menu.odin  composer provider/model/effort pills + selector menu wiring
   image.c         stb_image decode + libcurl image fetch shims
   stb_image.h     vendored public-domain image decoder
   terminal.odin   PTY <- libghostty-vt <- ImGui draw list; state, input, rendering cache
@@ -153,12 +166,17 @@ src/
   ui_compat.odin  package-main aliases for the shared ui package (migration bridge)
   ghostty.odin    libghostty-vt bindings (terminal, render state, key + mouse encoders, effects)
   harness/        the reusable agent harness (no UI dependencies)
-    harness.odin  public API, worker thread, event queue, agent loop, Harness_Options tool/instruction seam
+    harness.odin  public API, worker thread, event queue, agent loop, Harness_Options (tools, instructions, working dir, turn prepare)
     config.odin   per-project dotenv map, prompts, paths, environment
+    model_registry.odin  static models.json providers/models, selection resolution, refs
+    model_discovery.odin  adapter model-list cache (XDG cache) and refresh
+    adapter.odin  provider adapter seam (URLs, headers, UA, discovery hook)
+    adapter_openai.odin  openai-compatible adapter
+    adapter_opencode_go.odin  OpenCode Go endpoints, session id, model-list parsing
     session.odin  CLI-compatible JSONL sessions, context sizing, nugget digests
     attachment_store.odin  per-session content-addressed attachment blobs
     attachment_policy.odin  attachment/output migration, retention, cache-aware pruning, /shake helpers
-    provider.odin Responses API request/SSE/reconstruction, /models, prompt/tool attachments
+    provider.odin request orchestration, Responses wire, /models, prompt/tool attachments
     tools.odin    TGI/internal/frontend tool dispatch, prompt + tool attachment collection, nuggets
     http.c        libcurl streaming + buffered GET shim
     archive.odin  tar.gz session archives, naming, and atomic file operations
@@ -205,7 +223,8 @@ shared/
     imgui.odin      cimgui bindings
     fonts.odin      font candidates, load/merge helpers, shared load_fonts(theme)
     window.odin     shared GLFW/ImGui bootstrap, frame begin/present, PPM capture
-    prompt.odin     shared multiline prompt input for MiAgent + MiMail
+    prompt.odin     shared multiline prompt input + selector pills for MiAgent + MiMail
+    pill_menu.odin  shared provider/model/effort selector overlay
     selection.odin  transcript drag-selection state and clipboard copy
     system.odin     open-URI/path + stb_image/libcurl shims
   turnview/       package `turnview`: shared transcript state + event application
@@ -223,6 +242,7 @@ code-runtime/     in-process psychoscript runtime shared with MiMail
   tests/          runtime tests (promoted from the validated spike)
 mimail/           MiMail mail frontend (M1 shell) + planning handoff
   main.odin       three-pane inbox/ui shell over shared ui + markdown; agent turns use shared harness
+  model_menu.odin MiMail provider/model/effort pills + selector wiring
   filepicker.odin async portal multi-file picker for agent prompt attachments
   sqlite.c        minimal SQLite C shim (Odin has no stdlib binding)
   archive.c       zstd compression + flock shim for the archive
@@ -244,13 +264,11 @@ mimail/           MiMail mail frontend (M1 shell) + planning handoff
   htmlsafe/       package `htmlsafe`: conservative HTML sanitizer + browser-handoff wrapper
   agent/          package `agent`: mail frontend tool adapter + prompt + result helpers
     tool.odin     `run_mail_program` frontend tool; runs psychoscript on the harness worker
+    workspace.odin turn-prepare hook that seeds the session workspace with the email in context
     session.odin  CLI-compatible JSONL sessions + gui-sessions.json under <config>/mimail/sessions
   clef/           package `clef`: Cloudflare Clef decision-model client
   triage/         package `triage`: deterministic facts + Cloudflare Clef classifier
   brief/          package `brief`: deterministic daily brief + optional model prose
-  PLAN.md         product/technical plan
-  DECISIONS.md    decision log
-  MIGRATION.md    target layout and phased move checklist
   mockup/         clickable mockup and screenshots
   spike/          standalone Rust/C/Odin validation (`cd mimail/spike && ./run.sh`)
 prompts/          shared system/compaction/session prompts (installed into the config dir)
@@ -261,9 +279,10 @@ assets/icons/     hicolor app icon tree: scalable SVG + rendered PNG sizes
 README.md         user-facing overview, build/run instructions, development aids
 ATTACH.md         design reference for external attachments, pruning, and /shake
 AGENTS.md         agent-facing development aids and this project map
-.env.example      full dotenv reference, installed as the config .env when missing
+.env.example      secrets + non-model settings reference, installed as the config .env when missing
+models.json.example  static provider/model registry example (models.json is not auto-installed)
 theme.json.example  default terminal colors/font, installed for users to copy to theme.json
-install.sh        dependency check, build, asset install, launchers, desktop entry, icons
+install.sh        dependency check, build, asset install, launchers, desktop entries, icons
 uninstall.sh      remove only the launcher symlinks and installed icons; leaves the config directory
 tests/            bash, MCP bridge, Agent Skills, and install smoke tests + mock MCP servers
 Makefile          desktop/CLI/MCP/MiMail builds; `make code-runtime` builds the Rust staticlib

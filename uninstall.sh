@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Remove the MiAgent launcher symlinks, the desktop-entry symlink, and the
-# icons installed into the user's hicolor icon theme. The configuration
+# Remove the MiAgent/MiMail launcher symlinks, the desktop-entry symlinks, and
+# the icons installed into the user's hicolor icon theme. The configuration
 # directory (<config>/bin, tools, prompts, skills, docs, .env, gui.json, ...) is
 # deliberately left untouched; the final message tells the user how to delete it
 # manually.
@@ -10,9 +10,9 @@ usage() {
     cat <<EOF
 Usage: $(basename "$0") [options]
 
-Remove the 'miagent' and 'miagent-desktop' launcher symlinks, the desktop entry
-symlink, and the icon files installed into the user's hicolor icon theme.
-Nothing inside the MiAgent configuration directory is removed.
+Remove the 'miagent', 'miagent-desktop', and 'mimail' launcher symlinks, the
+desktop entry symlinks, and the icon files installed into the user's hicolor
+icon theme. Nothing inside the MiAgent configuration directory is removed.
 
 Options:
   -h, --help    show this help
@@ -140,7 +140,9 @@ remove_launcher_link() {
 log "Removing MiAgent launcher symlinks"
 remove_launcher_link "$BIN_DIR/miagent"          "$CONFIG_DIR/bin"
 remove_launcher_link "$BIN_DIR/miagent-desktop"  "$CONFIG_DIR/bin"
+remove_launcher_link "$BIN_DIR/mimail"           "$CONFIG_DIR/bin"
 remove_launcher_link "$APP_DIR/miagent-desktop.desktop" "$CONFIG_DIR"
+remove_launcher_link "$APP_DIR/mimail.desktop"          "$CONFIG_DIR"
 
 log "Removing MiAgent icons from $ICON_DIR/hicolor"
 remove_icon_file() {

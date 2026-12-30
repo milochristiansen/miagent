@@ -69,13 +69,8 @@ is kept for SSH accounts. A persistent SSH watcher compiles a tiny embedded
 inotify helper on the server and wakes MiMail as soon as any inbox becomes
 non-empty; the normal ingest/sync path then drains it.
 
-## Read this first
+## Additional resources
 
-- **[PLAN.md](PLAN.md)** — product shape, Maildir source/archive design, data
-  model, rule engines, the code-mode agent and its capability limits, the
-  shared agent core, security model, milestones, and close-out.
-- **[DECISIONS.md](DECISIONS.md)** — the decision log and implementation defaults.
-- **[MIGRATION.md](MIGRATION.md)** — the MiAgent-repo layout and phased move checklist.
 - **[mockup/index.html](mockup/index.html)** — clickable mockup. Open it in a
   browser; it is self-contained apart from the system Fira Code font.
 - **[mockup/shots/](mockup/shots/)** — rendered 1440×900 views.
@@ -137,8 +132,17 @@ The screenshots were rendered with headless Chromium at 1440×900.
   ambient I/O; the host layer enforces the capability policy. The agent can
   search, read, answer questions, draft/edit replies, label, archive, snooze, and
   save/test rules. Stored rules get the same mail host API. The agent **cannot
-  send**, **cannot permanently delete**, and has no host shell. There is no MCP
-  server or external agent API.
+  send** and **cannot permanently delete**. Beside that script tool the agent
+  gets the standard TGI tools (a sandboxed `bash` and whatever else is
+  installed); they work in the session's own workspace directory, which MiMail
+  seeds at the start of every turn with the email conversation in context and
+  its attachments. There is no external agent API.
+- **Slash commands:** `/new`, `/close`, `/sessions`, `/load`, `/compact`,
+  `/shake`, `/desc`, `/context`, `/models`, and `/help` come from the shared
+  harness and behave as they do in MiAgent and the CLI (`/new` archives the
+  session and starts a fresh conversation in the same session file). MiMail adds
+  `/export`. The New and Sessions buttons in the agent header cover the actions
+  MiAgent gives its tab strip.
 - **Shared code, separate state:** MiMail and MiAgent are frontends for the
   same agent core (provider loop, sessions, prompts, capability policy) and the
   same main turn display. They differ in harness adapter (mail vs. projects/
@@ -196,8 +200,6 @@ stated default, not blocking questions:
 
 ## Repo layout
 
-**Decided: the MiAgent repository.** The initial layout is `mimail/` at the repo
-root, a promoted `code-runtime/`, and `shared/` packages extracted from `src/`
-incrementally. Existing `src/` stays put at first; MiMail can import
-`../src/harness` while the UI/agent-core extraction proceeds. See
-**[MIGRATION.md](MIGRATION.md)** for the phases and build changes.
+MiMail lives in `mimail/`, uses the promoted `code-runtime/`, and shares UI,
+session, transcript, Markdown, and harness code through `shared/` and
+`src/harness`.

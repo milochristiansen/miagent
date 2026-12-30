@@ -51,7 +51,7 @@ SHARED_SRC := $(wildcard shared/*/*.odin)
 PHONY := all run debug cli test test-install clean deps distclean install install-mcp uninstall code-runtime mimail
 .PHONY: $(PHONY)
 
-all: ensure-deps $(BUILD)/miagent-desktop $(CLI) $(MCP_BRIDGE) $(MCP_HOST)
+all: ensure-deps $(BUILD)/miagent-desktop $(CLI) $(MCP_BRIDGE) $(MCP_HOST) $(MIMAIL)
 
 # `make` can bootstrap itself on a fresh clone; `make deps` forces the script.
 ensure-deps:
@@ -170,7 +170,7 @@ test: all test-install $(CODE_RUNTIME_LIB) $(MIMAIL_LIB)
 	$(ODIN) test mimail/notify
 	$(ODIN) test mimail/config -define:ODIN_TEST_THREADS=1
 	$(ODIN) test mimail/ssh
-	$(ODIN) test mimail -extra-linker-flags:"$(MIMAIL_LDFLAGS)"
+	$(ODIN) test mimail -define:ODIN_TEST_THREADS=1 -extra-linker-flags:"$(MIMAIL_LDFLAGS)"
 	$(ODIN) test mimail/clef -extra-linker-flags:"-lcurl -lz"
 	$(ODIN) test mimail/triage -extra-linker-flags:"-lsqlite3 -lcurl -lz"
 	$(ODIN) test mimail/brief -extra-linker-flags:"-lsqlite3 -lcurl -lz"
@@ -178,11 +178,13 @@ test: all test-install $(CODE_RUNTIME_LIB) $(MIMAIL_LIB)
 	$(ODIN) test mimail/send -extra-linker-flags:"-lsqlite3 -lpthread -ldl -lm -lcurl -lz"
 	$(ODIN) test mimail/htmlsafe
 	$(ODIN) test src/termark
-	$(ODIN) test src/harness -extra-linker-flags:"-lcurl -lz"
+	$(ODIN) test src/harness -define:ODIN_TEST_THREADS=1 -extra-linker-flags:"-lcurl -lz"
 	$(ODIN) test src -extra-linker-flags:"$(LDFLAGS)"
 	./tests/skills_test.sh
 	./tests/bash_test.sh
 	./tests/mcp_test.sh
+	./tests/models_test.sh
+	./tests/ratelimit_test.sh
 
 test-install: all
 	./tests/install_test.sh
@@ -190,9 +192,9 @@ test-install: all
 deps:
 	./scripts/bootstrap.sh
 
-# Install the desktop app, CLI, MCP binaries, prompts, tools, and docs into the
-# user configuration directory. Paths can be overridden with MIAGENT_CONFIG_DIR
-# and MIAGENT_BIN_DIR; see ./install.sh --help.
+# Install the desktop app, MiMail, CLI, MCP binaries, prompts, tools, and docs
+# into the user configuration directory. Paths can be overridden with
+# MIAGENT_CONFIG_DIR and MIAGENT_BIN_DIR; see ./install.sh --help.
 install:
 	./install.sh
 

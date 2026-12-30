@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Build MiAgent Desktop + the MiAgent CLI, install the shared assets (prompts,
-# tools, skills, fonts, the dotenv example, and the theme example) into
-# the MiAgent configuration directory, and link the launchers into a user bin
+# Build MiAgent Desktop, MiMail, and the MiAgent CLI, install the shared assets
+# (prompts, tools, skills, fonts, the dotenv/theme/models examples) into the
+# MiAgent configuration directory, and link the launchers into a user bin
 # directory.
 #
 # The installer is deliberately conservative about an existing configuration:
@@ -21,10 +21,11 @@ usage() {
     cat <<EOF
 Usage: $(basename "$0") [options]
 
-Build MiAgent Desktop and the MiAgent CLI, install the bundled prompts, tools,
-skills, fonts, dotenv example, and theme example into the MiAgent configuration
-directory, put the binaries under <config>/bin and <config>/tools, then link
-'miagent' and 'miagent-desktop' into a user bin directory.
+Build MiAgent Desktop, MiMail, and the MiAgent CLI, install the bundled prompts,
+tools, skills, fonts, dotenv example, theme example, and models.json.example
+into the MiAgent configuration directory, put the binaries under <config>/bin
+and <config>/tools, then link 'miagent', 'miagent-desktop', and 'mimail' into a
+user bin directory.
 
 Options:
   --force       overwrite existing prompts, tools, skills, and
@@ -42,7 +43,7 @@ Environment:
                              (default: \$XDG_DATA_HOME/applications, or ~/.local/share/applications)
   MIAGENT_ICONS_DIR          icon-theme directory
                              (default: \$XDG_DATA_HOME/icons, or ~/.local/share/icons)
-  ZIG                        Zig 0.16.x compiler to build the native deps
+  ZIG                        Zig 0.17.x compiler to build the native deps
                              (default: zig on PATH)
 
 Examples:
@@ -155,9 +156,9 @@ fi
 
 zig_version="$("$ZIG_BIN" version 2>/dev/null || true)"
 case "$zig_version" in
-    0.16|0.16.*) ;;
+    0.17|0.17.*) ;;
     *)
-        die "the pinned libghostty-vt source requires Zig 0.16.x; found '${zig_version:-unknown}' (set ZIG=/path/to/zig-0.16 to choose another compiler)"
+        die "the pinned libghostty-vt source requires Zig 0.17.x; found '${zig_version:-unknown}' (set ZIG=/path/to/zig-0.17 to choose another compiler)"
         ;;
 esac
 
@@ -204,7 +205,7 @@ else
     log "Skipping build (--skip-build)"
 fi
 
-for bin in miagent miagent-desktop miagent-mcp miagent-mcp-host; do
+for bin in miagent miagent-desktop mimail miagent-mcp miagent-mcp-host; do
     [ -x "$ROOT/build/$bin" ] || die "missing build output: $ROOT/build/$bin (run without --skip-build)"
 done
 
@@ -212,7 +213,7 @@ done
 # Configuration files
 # ---------------------------------------------------------------------------
 
-for src in prompts tools skills assets/fonts .env.example theme.json.example; do
+for src in prompts tools skills assets/fonts .env.example theme.json.example models.json.example; do
     [ -e "$ROOT/$src" ] || die "missing installer asset: $ROOT/$src"
 done
 
@@ -271,6 +272,7 @@ copy_skill_tree "$ROOT/skills" "$CONFIG_DIR/skills"
 copy_tree "$ROOT/assets/fonts" "$CONFIG_DIR/fonts" 0644
 copy_file "$ROOT/.env.example" "$CONFIG_DIR/.env.example" 0644
 copy_file "$ROOT/theme.json.example" "$CONFIG_DIR/theme.json.example" 0644
+copy_file "$ROOT/models.json.example" "$CONFIG_DIR/models.json.example" 0644
 
 # An existing .env is critical user configuration: never overwrite it, even
 # with --force. Only create one from the example when none exists.
@@ -293,6 +295,7 @@ install_binary() {
 log "Installing binaries into $CONFIG_DIR/bin"
 install_binary "$ROOT/build/miagent"         "$CONFIG_DIR/bin/miagent"
 install_binary "$ROOT/build/miagent-desktop" "$CONFIG_DIR/bin/miagent-desktop"
+install_binary "$ROOT/build/mimail"          "$CONFIG_DIR/bin/mimail"
 install_binary "$ROOT/build/miagent-mcp"     "$CONFIG_DIR/bin/miagent-mcp"
 install_binary "$ROOT/build/miagent-mcp-host" "$CONFIG_DIR/bin/miagent-mcp-host"
 
@@ -324,12 +327,14 @@ link_launcher() {
 log "Linking launchers into $BIN_DIR"
 link_launcher "$CONFIG_DIR/bin/miagent"         "$BIN_DIR/miagent"
 link_launcher "$CONFIG_DIR/bin/miagent-desktop" "$BIN_DIR/miagent-desktop"
+link_launcher "$CONFIG_DIR/bin/mimail"          "$BIN_DIR/mimail"
 
 # ---------------------------------------------------------------------------
 # Desktop entry
 # ---------------------------------------------------------------------------
 
 desktop_linked=0
+mimail_desktop_linked=0
 if [ "$NO_DESKTOP" -eq 0 ]; then
     # Install the icon into the freedesktop hicolor theme so the desktop entry
     # can refer to it by name. The scalable SVG is accompanied by pre-rendered
@@ -351,36 +356,51 @@ if [ "$NO_DESKTOP" -eq 0 ]; then
         gtk-update-icon-cache -f -t "$ICON_DIR/hicolor" >/dev/null 2>&1 || true
     fi
 
-    log "Creating desktop entry"
-    desktop_file="$CONFIG_DIR/miagent-desktop.desktop"
-    exec_path="$CONFIG_DIR/bin/miagent-desktop"
-    # Desktop Entry Exec quoting: backslash-escape the characters special
-    # inside a quoted argument and double a literal percent (field code).
-    exec_esc=$(printf '%s' "$exec_path" | sed 's/%/%%/g; s/[\\"`$]/\\&/g')
+    # One desktop entry per GUI binary. Both currently share the bundled icon.
+    # Desktop Entry Exec quoting: backslash-escape the characters special inside
+    # a quoted argument and double a literal percent (field code).
     env_arg_esc=$(printf '%s' "MIAGENT_CONFIG_DIR=$CONFIG_DIR" | sed 's/%/%%/g; s/[\\"`$]/\\&/g')
-
-    cat > "$desktop_file" <<EOF
+    write_desktop_entry() {
+        local id=$1 name=$2 generic=$3 comment=$4 icon=$5 categories=$6 keywords=$7
+        local desktop_file="$CONFIG_DIR/$id.desktop"
+        local exec_path="$CONFIG_DIR/bin/$id"
+        local exec_esc
+        exec_esc=$(printf '%s' "$exec_path" | sed 's/%/%%/g; s/[\\"`$]/\\&/g')
+        log "Creating desktop entry $desktop_file"
+        cat > "$desktop_file" <<EOF
 [Desktop Entry]
 Type=Application
 Version=1.0
-Name=MiAgent Desktop
-GenericName=AI Agent
-Comment=Desktop shell for the MiAgent agent harness
+Name=$name
+GenericName=$generic
+Comment=$comment
 Exec=/usr/bin/env "$env_arg_esc" "$exec_esc"
 TryExec=$exec_path
-Icon=miagent
+Icon=$icon
 Terminal=false
-Categories=Development;Utility;
-Keywords=AI;agent;assistant;desktop;
+Categories=$categories
+Keywords=$keywords
 StartupNotify=true
 EOF
-    chmod 0644 "$desktop_file"
+        chmod 0644 "$desktop_file"
+        mkdir -p "$APP_DIR"
+        link_launcher "$desktop_file" "$APP_DIR/$id.desktop"
+        if [ "$id" = "miagent-desktop" ] && [ -L "$APP_DIR/$id.desktop" ]; then
+            desktop_linked=1
+        fi
+        if [ "$id" = "mimail" ] && [ -L "$APP_DIR/$id.desktop" ]; then
+            mimail_desktop_linked=1
+        fi
+    }
 
-    mkdir -p "$APP_DIR"
-    link_launcher "$desktop_file" "$APP_DIR/miagent-desktop.desktop"
-    if [ -L "$APP_DIR/miagent-desktop.desktop" ]; then
-        desktop_linked=1
-    fi
+    write_desktop_entry \
+        "miagent-desktop" "MiAgent Desktop" "AI Agent" \
+        "Desktop shell for the MiAgent agent harness" \
+        "miagent" "Development;Utility;" "AI;agent;assistant;desktop;"
+    write_desktop_entry \
+        "mimail" "MiMail" "Mail Client" \
+        "Local-first mail client over the shared MiAgent harness" \
+        "miagent" "Network;Email;Office;" "email;mail;inbox;agent;assistant;"
 
     if command -v update-desktop-database >/dev/null 2>&1; then
         update-desktop-database "$APP_DIR" >/dev/null 2>&1 || true
@@ -393,7 +413,7 @@ fi
 
 case ":$PATH:" in
     *":$BIN_DIR:"*) ;;
-    *) warn "$BIN_DIR is not on your PATH; add it to run 'miagent' and 'miagent-desktop' by name" ;;
+    *) warn "$BIN_DIR is not on your PATH; add it to run 'miagent', 'miagent-desktop', and 'mimail' by name" ;;
 esac
 
 printf '\n'
@@ -401,11 +421,17 @@ log "MiAgent installed"
 printf '  configuration : %s\n' "$CONFIG_DIR"
 printf '  CLI           : %s\n' "$BIN_DIR/miagent"
 printf '  desktop app   : %s\n' "$BIN_DIR/miagent-desktop"
+printf '  mail app      : %s\n' "$BIN_DIR/mimail"
 printf '  binaries      : %s\n' "$CONFIG_DIR/bin"
 printf '  tools/prompts : %s/tools, %s/prompts\n' "$CONFIG_DIR" "$CONFIG_DIR"
 printf '  skills        : %s/skills\n' "$CONFIG_DIR"
 if [ "$desktop_linked" -eq 1 ]; then
     printf '  desktop entry : %s\n' "$APP_DIR/miagent-desktop.desktop"
+fi
+if [ "$mimail_desktop_linked" -eq 1 ]; then
+    printf '  mail entry    : %s\n' "$APP_DIR/mimail.desktop"
+fi
+if [ "$desktop_linked" -eq 1 ] || [ "$mimail_desktop_linked" -eq 1 ]; then
     printf '  icon          : %s/hicolor/*/apps/miagent.*\n' "$ICON_DIR"
 fi
 if [ "$created" -gt 0 ] || [ "$updated" -gt 0 ] || [ "$kept" -gt 0 ]; then
@@ -424,11 +450,17 @@ Next step: edit
 
   $CONFIG_DIR/.env
 
-and set at least OPENAI_API_KEY, OPENAI_BASE_URL, and OPENAI_MODEL (plus any
-optional settings) to configure the agent. Then try:
+and create
+
+  $CONFIG_DIR/models.json
+
+from models.json.example (providers, models, context sizes), and put provider
+API keys in .env (for example OPENCODE_API_KEY). Then select a model in the
+desktop composer or pass --model provider/model on the command line. Try:
 
   miagent "summarize this repository"
   miagent-desktop
+  mimail
 
 EOF
 
