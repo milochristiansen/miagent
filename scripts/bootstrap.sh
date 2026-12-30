@@ -3,7 +3,7 @@
 #
 # The build uses the system Zig compiler (from PATH, or $ZIG) instead of
 # downloading a private toolchain. The Ghostty source is pinned to the first
-# upstream commit whose libghostty-vt builds with Zig 0.16.x; cimgui and Dear
+# upstream commit whose libghostty-vt builds with Zig 0.17.x; cimgui and Dear
 # ImGui remain pinned commits. Results land in third_party/ and are consumed by
 # the Makefile.
 set -euo pipefail
@@ -12,13 +12,13 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DEPS="$ROOT/.deps"
 THIRD="$ROOT/third_party"
 
-# Ghostty 1.3.2-dev at the upstream "Update to Zig 0.16.0" merge (#12726).
-# This is the first commit whose libghostty-vt builds with Zig 0.16.x and
-# carries the C API this tree uses. The commit is kept in one place so the
-# Makefile can detect a native build made from a different pin.
+# Ghostty 1.3.2-dev at the upstream "Update to Zig 0.17" merge (#14519).
+# This is the first commit whose libghostty-vt builds with Zig 0.17.x. The
+# commit is kept in one place so the Makefile can detect a native build made
+# from a different pin.
 GHOSTTY_COMMIT="$(cat "$ROOT/scripts/ghostty-commit")"
 GHOSTTY_URL="https://codeload.github.com/ghostty-org/ghostty/tar.gz/$GHOSTTY_COMMIT"
-GHOSTTY_SHA256=2660d08665d85ecdba204f344265965bb569ac4ed0a3dff82d3e6bc1bfb8bedb
+GHOSTTY_SHA256=3949e4bf93f345c7729faecac6b9916aeb5a2b745de5671a7fe8d4725040046c
 GHOSTTY_MARKER="$DEPS/ghostty/.miagent-source"
 
 # cimgui master from 2026-10-18 and the imgui commit it points at.
@@ -43,10 +43,10 @@ need "$AR"
 
 ZIG_VERSION="$("$ZIG" version)"
 case "$ZIG_VERSION" in
-  0.16|0.16.*) ;;
+  0.17|0.17.*) ;;
   *)
-    echo "error: the pinned libghostty-vt source requires Zig 0.16.x; found $ZIG_VERSION" >&2
-    echo "       install Zig 0.16.x, or set ZIG=/path/to/zig-0.16" >&2
+    echo "error: the pinned libghostty-vt source requires Zig 0.17.x; found $ZIG_VERSION" >&2
+    echo "       install Zig 0.17.x, or set ZIG=/path/to/zig-0.17" >&2
     exit 1
     ;;
 esac

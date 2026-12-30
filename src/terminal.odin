@@ -109,11 +109,12 @@ IMGUI_INPUT_EVENT_FOCUS :: 6
 TERM_PAD_X :: f32(9.0)
 TERM_PAD_Y :: f32(4.0)
 
-// libghostty treats max_scrollback == 0 as "no scrollback", which also means
-// the terminal never reports a scrollable area and the drawer scrollbar stays
-// hidden. Give every shell a bounded history so scrolling and the scrollbar
-// work; the value is in lines.
-TERM_SCROLLBACK :: 10_000
+// libghostty treats a zero scrollback limit as "no scrollback", which also
+// means the terminal never reports a scrollable area and the drawer scrollbar
+// stays hidden. Give every shell a bounded history so scrolling and the
+// scrollbar work. The value is in bytes; 10,000 was the pre-0.17 constructor
+// default and is roughly 660 lines of ordinary output.
+TERM_SCROLLBACK_BYTES :: 10_000
 
 // terminal_grid_size is the exact cols/rows terminal_draw will use for an
 // area. Starting the PTY with this size avoids the shell drawing a prompt at
@@ -142,14 +143,13 @@ terminal_state_init :: proc(t: ^Terminal, th: Theme, cols, rows: u16, cell_w, ce
 	t.cell_w_px = u32(max(cell_w, 1))
 	t.cell_h_px = u32(max(cell_h, 1))
 
-	opts := GhosttyTerminalOptions {
-		cols = t.cols,
-		rows = t.nrows,
-		max_scrollback = TERM_SCROLLBACK,
-	}
-	if ghostty_terminal_new(nil, &t.gt, opts) != GHOSTTY_SUCCESS {
+	if ghostty_terminal_new(nil, &t.gt, t.cols, t.nrows) != GHOSTTY_SUCCESS {
 		return .Ghostty_Failed
 	}
+	// The constructor no longer carries a scrollback size; set the byte budget
+	// the same way as the other terminal options below.
+	scrollback := uint(TERM_SCROLLBACK_BYTES)
+	ghostty_terminal_set(t.gt, GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_BYTES, &scrollback)
 
 	// Tell libghostty about the palette so OSC queries and default colors
 	// match the terminal theme exactly.
@@ -543,8 +543,7 @@ terminal_paste :: proc(t: ^Terminal) {
 	s := string(clip)
 	if len(s) == 0 do return
 
-	bracketed := false
-	_ = ghostty_terminal_mode_get(t.gt, GHOSTTY_MODE_BRACKETED_PASTE, &bracketed)
+	bracketed, _ := terminal_mode_enabled(t.gt, GHOSTTY_MODE_BRACKETED_PASTE)
 
 	if !bracketed && !ghostty_paste_is_safe(raw_data(s), uint(len(s))) {
 		delete(t.pending_paste)
@@ -952,8 +951,8 @@ terminal_update_focus :: proc(t: ^Terminal, focused: bool) {
 		for i in 0 ..< len(t.key_down) do t.key_down[i] = false
 	}
 	t.has_focus = focused
-	enabled := false
-	if ghostty_terminal_mode_get(t.gt, GHOSTTY_MODE_FOCUS_EVENT, &enabled) != GHOSTTY_SUCCESS do return
+	enabled, enabled_ok := terminal_mode_enabled(t.gt, GHOSTTY_MODE_FOCUS_EVENT)
+	if !enabled_ok do return
 	if !enabled {
 		t.focus_mode_was = false
 		t.focus_reported = false
@@ -979,8 +978,7 @@ terminal_wheel :: proc(t: ^Terminal, lines: i32) {
 	if lines == 0 do return
 	screen: i32 = GHOSTTY_TERMINAL_SCREEN_PRIMARY
 	_ = ghostty_terminal_get(t.gt, GHOSTTY_TERMINAL_DATA_ACTIVE_SCREEN, &screen)
-	alt_scroll := false
-	_ = ghostty_terminal_mode_get(t.gt, GHOSTTY_MODE_ALT_SCROLL, &alt_scroll)
+	alt_scroll, _ := terminal_mode_enabled(t.gt, GHOSTTY_MODE_ALT_SCROLL)
 	if screen == GHOSTTY_TERMINAL_SCREEN_ALTERNATE && alt_scroll {
 		key: i32 = lines < 0 ? GHOSTTY_KEY_ARROW_UP : GHOSTTY_KEY_ARROW_DOWN
 		steps := min(abs(lines), 20)

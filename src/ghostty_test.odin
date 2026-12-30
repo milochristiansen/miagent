@@ -3,16 +3,12 @@ package main
 import "core:testing"
 
 // Exercises the parts of the pinned libghostty-vt C API that this tree relies
-// on: the GhosttyTerminalOptions constructor, separate cursor queries, and the
-// in-order row iterator used to match the cursor to a viewport row.
+// on: the terminal constructor, separate cursor queries, and the in-order row
+// iterator used to match the cursor to a viewport row.
 @(test)
 test_ghostty_terminal_render_state :: proc(t: ^testing.T) {
 	term: GhosttyTerminal
-	opts := GhosttyTerminalOptions {
-		cols = 20,
-		rows = 5,
-	}
-	if !testing.expect_value(t, ghostty_terminal_new(nil, &term, opts), GHOSTTY_SUCCESS) do return
+	if !testing.expect_value(t, ghostty_terminal_new(nil, &term, 20, 5), GHOSTTY_SUCCESS) do return
 	defer ghostty_terminal_free(term)
 
 	state: GhosttyRenderState
@@ -79,18 +75,15 @@ test_ghostty_terminal_render_state :: proc(t: ^testing.T) {
 	testing.expect_value(t, string(found[:found_len]), "hello")
 }
 
-// Scrollback must be enabled at construction: with max_scrollback == 0
-// libghostty keeps no history, so the terminal never reports a scrollable
-// area and the drawer scrollbar is never drawn.
+// Scrollback must be enabled explicitly: with a zero byte budget libghostty
+// keeps no history, so the terminal never reports a scrollable area and the
+// drawer scrollbar is never drawn.
 @(test)
 test_ghostty_terminal_scrollback :: proc(t: ^testing.T) {
 	term: GhosttyTerminal
-	opts := GhosttyTerminalOptions {
-		cols = 20,
-		rows = 5,
-		max_scrollback = TERM_SCROLLBACK,
-	}
-	if !testing.expect_value(t, ghostty_terminal_new(nil, &term, opts), GHOSTTY_SUCCESS) do return
+	if !testing.expect_value(t, ghostty_terminal_new(nil, &term, 20, 5), GHOSTTY_SUCCESS) do return
+	sb_bytes := uint(TERM_SCROLLBACK_BYTES)
+	if !testing.expect_value(t, ghostty_terminal_set(term, GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_BYTES, &sb_bytes), GHOSTTY_SUCCESS) do return
 	defer ghostty_terminal_free(term)
 
 	for _ in 0 ..< 30 {
@@ -110,8 +103,9 @@ test_ghostty_terminal_scrollback :: proc(t: ^testing.T) {
 @(test)
 test_ghostty_terminal_selection :: proc(t: ^testing.T) {
 	term: GhosttyTerminal
-	opts := GhosttyTerminalOptions{cols = 20, rows = 5, max_scrollback = TERM_SCROLLBACK}
-	if !testing.expect_value(t, ghostty_terminal_new(nil, &term, opts), GHOSTTY_SUCCESS) do return
+	if !testing.expect_value(t, ghostty_terminal_new(nil, &term, 20, 5), GHOSTTY_SUCCESS) do return
+	sb_bytes := uint(TERM_SCROLLBACK_BYTES)
+	if !testing.expect_value(t, ghostty_terminal_set(term, GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_BYTES, &sb_bytes), GHOSTTY_SUCCESS) do return
 	defer ghostty_terminal_free(term)
 
 	text := "hello world\r\nsecond line\r\n"
@@ -193,19 +187,21 @@ test_ghostty_paste_encode :: proc(t: ^testing.T) {
 @(test)
 test_ghostty_bracketed_paste_mode :: proc(t: ^testing.T) {
 	term: GhosttyTerminal
-	opts := GhosttyTerminalOptions{cols = 20, rows = 5, max_scrollback = TERM_SCROLLBACK}
-	if !testing.expect_value(t, ghostty_terminal_new(nil, &term, opts), GHOSTTY_SUCCESS) do return
+	if !testing.expect_value(t, ghostty_terminal_new(nil, &term, 20, 5), GHOSTTY_SUCCESS) do return
+	sb_bytes := uint(TERM_SCROLLBACK_BYTES)
+	if !testing.expect_value(t, ghostty_terminal_set(term, GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_BYTES, &sb_bytes), GHOSTTY_SUCCESS) do return
 	defer ghostty_terminal_free(term)
 
 	enable := "\x1b[?2004h"
 	ghostty_terminal_vt_write(term, raw_data(enable), len(enable))
-	bracketed := false
-	if !testing.expect_value(t, ghostty_terminal_mode_get(term, GHOSTTY_MODE_BRACKETED_PASTE, &bracketed), GHOSTTY_SUCCESS) do return
+	bracketed, ok := terminal_mode_enabled(term, GHOSTTY_MODE_BRACKETED_PASTE)
+	if !testing.expect_value(t, ok, true) do return
 	testing.expect(t, bracketed)
 
 	disable := "\x1b[?2004l"
 	ghostty_terminal_vt_write(term, raw_data(disable), len(disable))
-	if !testing.expect_value(t, ghostty_terminal_mode_get(term, GHOSTTY_MODE_BRACKETED_PASTE, &bracketed), GHOSTTY_SUCCESS) do return
+	bracketed, ok = terminal_mode_enabled(term, GHOSTTY_MODE_BRACKETED_PASTE)
+	if !testing.expect_value(t, ok, true) do return
 	testing.expect(t, !bracketed)
 }
 
@@ -241,8 +237,9 @@ mouse_encode_test :: proc(
 @(test)
 test_ghostty_mouse_encode :: proc(t: ^testing.T) {
 	term: GhosttyTerminal
-	opts := GhosttyTerminalOptions{cols = 20, rows = 5, max_scrollback = TERM_SCROLLBACK}
-	if !testing.expect_value(t, ghostty_terminal_new(nil, &term, opts), GHOSTTY_SUCCESS) do return
+	if !testing.expect_value(t, ghostty_terminal_new(nil, &term, 20, 5), GHOSTTY_SUCCESS) do return
+	sb_bytes := uint(TERM_SCROLLBACK_BYTES)
+	if !testing.expect_value(t, ghostty_terminal_set(term, GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_BYTES, &sb_bytes), GHOSTTY_SUCCESS) do return
 	defer ghostty_terminal_free(term)
 
 	tracking := false

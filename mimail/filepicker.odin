@@ -19,6 +19,18 @@ foreign mimail_portal {
 	mi_portal_pick_files :: proc(title: cstring, out: [^]u8, out_size: uint) -> i32 ---
 }
 
+// mimail_picker_helper_path resolves the binary to re-execute for the picker.
+// get_executable_path reads /proc/self/exe, which turns into "<path> (deleted)"
+// once the installer replaces the binary; that path cannot be executed, so fall
+// back to /proc/self/exe, which always names the running image.
+mimail_picker_helper_path :: proc() -> string {
+	exe, err := os.get_executable_path(context.temp_allocator)
+	if err == nil && len(exe) > 0 && !strings.has_suffix(exe, " (deleted)") && os.exists(exe) do return exe
+	if os.exists("/proc/self/exe") do return "/proc/self/exe"
+	if len(os.args) > 0 do return os.args[0]
+	return ""
+}
+
 Mimail_File_Picker :: struct {
 	running: bool,
 	process: os.Process,
@@ -149,13 +161,10 @@ mimail_file_picker_start :: proc(app: ^Mimail_App, title: string, target: Picker
 		os.close(stdout_w)
 		return false
 	}
-	exe, exe_err := os.get_executable_path(context.temp_allocator)
-	if exe_err != nil || len(exe) == 0 {
-		if len(os.args) == 0 {
-			os.close(stdout_r); os.close(stdout_w); os.close(stderr_r); os.close(stderr_w)
-			return false
-		}
-		exe = os.args[0]
+	exe := mimail_picker_helper_path()
+	if len(exe) == 0 {
+		os.close(stdout_r); os.close(stdout_w); os.close(stderr_r); os.close(stderr_w)
+		return false
 	}
 	process, perr := os.process_start({
 		command = []string{exe, MIMAIL_FILES_FLAG, title},

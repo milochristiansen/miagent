@@ -1,6 +1,8 @@
 package main
 
 import "core:math"
+import "core:os"
+import "core:strings"
 import "core:testing"
 
 @(test)
@@ -50,4 +52,15 @@ test_conversation_tab_attachments :: proc(t: ^testing.T) {
 
 	conversation_tab_clear_attachments(&tab)
 	testing.expect_value(t, len(tab.attachments), 0)
+}
+
+// The picker helpers re-exec their own binary. After an install swaps the
+// binary on disk, /proc/self/exe reads "<path> (deleted)", which cannot be
+// spawned; the resolver must fall back to /proc/self/exe instead.
+@(test)
+test_picker_helper_path_survives_deleted_exe :: proc(t: ^testing.T) {
+	path := picker_helper_path()
+	testing.expectf(t, len(path) > 0, "expected a spawnable helper path")
+	testing.expectf(t, !strings.has_suffix(path, " (deleted)"), "helper path must not be the deleted name: %s", path)
+	testing.expectf(t, os.exists(path) || path == "/proc/self/exe", "helper path must exist: %s", path)
 }

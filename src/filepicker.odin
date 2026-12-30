@@ -23,6 +23,19 @@ foreign filepicker_portal {
 	mi_portal_pick_files :: proc(title: cstring, out: [^]u8, out_size: uint) -> i32 ---
 }
 
+// picker_helper_path resolves the binary to re-execute for a picker dialog.
+// get_executable_path reads /proc/self/exe, which the kernel rewrites to
+// "<path> (deleted)" once the install script swaps the binary on disk. That
+// name is no longer executable, so opening a dialog would fail; /proc/self/exe
+// always resolves to the running image and survives the swap.
+picker_helper_path :: proc() -> string {
+	exe, err := os.get_executable_path(context.temp_allocator)
+	if err == nil && len(exe) > 0 && !strings.has_suffix(exe, " (deleted)") && os.exists(exe) do return exe
+	if os.exists("/proc/self/exe") do return "/proc/self/exe"
+	if len(os.args) > 0 do return os.args[0]
+	return ""
+}
+
 Folder_Picker :: struct {
 	running:   bool,
 	process:   os.Process,
@@ -162,16 +175,13 @@ folder_picker_start :: proc(app: ^App, title: string) -> bool {
 		return false
 	}
 
-	exe, exe_err := os.get_executable_path(context.temp_allocator)
-	if exe_err != nil || len(exe) == 0 {
-		if len(os.args) == 0 {
-			os.close(stdout_r)
-			os.close(stdout_w)
-			os.close(stderr_r)
-			os.close(stderr_w)
-			return false
-		}
-		exe = os.args[0]
+	exe := picker_helper_path()
+	if len(exe) == 0 {
+		os.close(stdout_r)
+		os.close(stdout_w)
+		os.close(stderr_r)
+		os.close(stderr_w)
+		return false
 	}
 	command := []string{exe, FOLDER_PICKER_FLAG, title}
 
@@ -427,16 +437,13 @@ attachment_picker_start :: proc(app: ^App, title: string) -> bool {
 		return false
 	}
 
-	exe, exe_err := os.get_executable_path(context.temp_allocator)
-	if exe_err != nil || len(exe) == 0 {
-		if len(os.args) == 0 {
-			os.close(stdout_r)
-			os.close(stdout_w)
-			os.close(stderr_r)
-			os.close(stderr_w)
-			return false
-		}
-		exe = os.args[0]
+	exe := picker_helper_path()
+	if len(exe) == 0 {
+		os.close(stdout_r)
+		os.close(stdout_w)
+		os.close(stderr_r)
+		os.close(stderr_w)
+		return false
 	}
 	command := []string{exe, FILES_PICKER_FLAG, title}
 

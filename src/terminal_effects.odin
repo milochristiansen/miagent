@@ -215,10 +215,8 @@ terminal_take_bell :: proc(t: ^Terminal) -> u32 {
 }
 
 terminal_maybe_report_color_scheme :: proc(t: ^Terminal) {
-	enabled := false
-	if ghostty_terminal_mode_get(t.gt, GHOSTTY_MODE_COLOR_SCHEME_REPORT, &enabled) != GHOSTTY_SUCCESS {
-		return
-	}
+	enabled, enabled_ok := terminal_mode_enabled(t.gt, GHOSTTY_MODE_COLOR_SCHEME_REPORT)
+	if !enabled_ok do return
 	if !enabled {
 		t.scheme_report_sent = false
 		return

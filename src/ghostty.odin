@@ -42,12 +42,12 @@ GhosttyMouseEncoderSize :: struct {
 	padding_left:  u32,
 }
 
-// Ghostty 1.3.2-dev's terminal constructor takes this by value. The C struct
-// is { uint16_t cols; uint16_t rows; size_t max_scrollback; }.
-GhosttyTerminalOptions :: struct {
-	cols:           u16,
-	rows:           u16,
-	max_scrollback: uint,
+// A terminal mode plus its value, used to query a mode through
+// ghostty_terminal_get with GHOSTTY_TERMINAL_DATA_MODE. The C struct is
+// { GhosttyMode mode; bool value; } with GhosttyMode a uint16_t.
+GhosttyTerminalModeConfig :: struct {
+	mode:  u16,
+	value: bool,
 }
 
 GhosttyTerminalScrollbar :: struct {
@@ -191,6 +191,9 @@ GHOSTTY_TERMINAL_DATA_PWD :: 13
 GHOSTTY_TERMINAL_DATA_SELECTION :: 31
 GHOSTTY_TERMINAL_DATA_VIEWPORT_ACTIVE :: 32
 GHOSTTY_TERMINAL_OPT_SELECTION :: 21
+GHOSTTY_TERMINAL_DATA_MODE :: 37
+GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_BYTES :: 27
+GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_LINES :: 28
 
 GHOSTTY_FORMATTER_FORMAT_PLAIN :: 0
 
@@ -296,9 +299,23 @@ GHOSTTY_KEY_ESCAPE :: 120
 GHOSTTY_KEY_F1 :: 121
 GHOSTTY_KEY_F12 :: 132
 
+// terminal_mode_enabled reads one terminal mode. libghostty 0.17 dropped the
+// dedicated ghostty_terminal_mode_get() in favour of a GhosttyTerminalModeConfig
+// passed through ghostty_terminal_get with GHOSTTY_TERMINAL_DATA_MODE.
+terminal_mode_enabled :: proc(t: GhosttyTerminal, mode: u16) -> (enabled: bool, ok: bool) {
+	if t == nil do return false, false
+	cfg := GhosttyTerminalModeConfig{mode = mode}
+	if ghostty_terminal_get(t, GHOSTTY_TERMINAL_DATA_MODE, &cfg) != GHOSTTY_SUCCESS {
+		return false, false
+	}
+	return cfg.value, true
+}
+
 // Guard the C layouts we rely on. The scroll-viewport union in particular is
 // padded to 16 bytes by the C API, which makes the tagged union 24 bytes.
-#assert(size_of(GhosttyTerminalOptions) == 16)
+#assert(size_of(GhosttyTerminalModeConfig) == 4)
+// offset value = 2
+#assert(offset_of(GhosttyTerminalModeConfig, value) == 2)
 #assert(size_of(GhosttyScrollViewport) == 24)
 #assert(size_of(GhosttyStyle) == 72)
 #assert(size_of(GhosttyStyleColor) == 16)
@@ -320,14 +337,13 @@ foreign import ghostty "../build/libmiagent.a"
 
 @(default_calling_convention = "c")
 foreign ghostty {
-	ghostty_terminal_new :: proc(allocator: rawptr, out: ^GhosttyTerminal, options: GhosttyTerminalOptions) -> GhosttyResult ---
+	ghostty_terminal_new :: proc(allocator: rawptr, out: ^GhosttyTerminal, cols, rows: u16) -> GhosttyResult ---
 	ghostty_terminal_free :: proc(t: GhosttyTerminal) ---
 	ghostty_terminal_resize :: proc(t: GhosttyTerminal, cols, rows: u16, cell_w_px, cell_h_px: u32) -> GhosttyResult ---
 	ghostty_terminal_set :: proc(t: GhosttyTerminal, option: i32, value: rawptr) -> GhosttyResult ---
 	ghostty_terminal_vt_write :: proc(t: GhosttyTerminal, data: [^]u8, len: uint) ---
 	ghostty_terminal_scroll_viewport :: proc(t: GhosttyTerminal, behavior: GhosttyScrollViewport) ---
 	ghostty_terminal_get :: proc(t: GhosttyTerminal, data: i32, out: rawptr) -> GhosttyResult ---
-	ghostty_terminal_mode_get :: proc(t: GhosttyTerminal, mode: u16, out_value: ^bool) -> GhosttyResult ---
 	ghostty_terminal_grid_ref :: proc(t: GhosttyTerminal, point: GhosttyPoint, out_ref: ^GhosttyGridRef) -> GhosttyResult ---
 	ghostty_terminal_selection_format_buf :: proc(t: GhosttyTerminal, options: GhosttyTerminalSelectionFormatOptions, buf: [^]u8, buf_len: uint, out_written: ^uint) -> GhosttyResult ---
 	ghostty_paste_encode :: proc(data: [^]u8, data_len: uint, bracketed: bool, buf: [^]u8, buf_len: uint, out_written: ^uint) -> GhosttyResult ---

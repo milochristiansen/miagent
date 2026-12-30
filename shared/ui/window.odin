@@ -62,13 +62,16 @@ mono_px_for_theme :: proc(theme: Terminal_Theme, fallback: f32) -> f32 {
 	return math.round(clamp(theme.font_size * (96.0 / 72.0) * 1.25, 10.0, 32.0))
 }
 
+// window_open returns an owned error string; callers delete(win_err). The
+// failure paths must clone their literals, since delete() on a literal aborts
+// with "free(): invalid pointer".
 window_open :: proc(cfg: Window_Config) -> (w: Window, err: string) {
 	switch cfg.platform {
 	case .X11:     glfw.InitHint(glfw.PLATFORM, glfw.PLATFORM_X11)
 	case .Wayland: glfw.InitHint(glfw.PLATFORM, glfw.PLATFORM_WAYLAND)
 	case .Auto:
 	}
-	if !glfw.Init() do return {}, "failed to initialize GLFW"
+	if !glfw.Init() do return {}, strings.clone("failed to initialize GLFW")
 	w.glfw_ready = true
 
 	glfw.WindowHint(glfw.CONTEXT_VERSION_MAJOR, 3)
@@ -84,7 +87,7 @@ window_open :: proc(cfg: Window_Config) -> (w: Window, err: string) {
 	w.handle = glfw.CreateWindow(cfg.width, cfg.height, title, nil, nil)
 	if w.handle == nil {
 		window_destroy(&w)
-		return {}, "failed to create window"
+		return {}, strings.clone("failed to create window")
 	}
 	glfw.MakeContextCurrent(w.handle)
 	glfw.SwapInterval(1)
@@ -96,18 +99,18 @@ window_open :: proc(cfg: Window_Config) -> (w: Window, err: string) {
 	w.ctx = igCreateContext(nil)
 	if w.ctx == nil {
 		window_destroy(&w)
-		return {}, "failed to create the ImGui context"
+		return {}, strings.clone("failed to create the ImGui context")
 	}
 	mi_io_setup(nil)
 	mi_style_apply(1.0)
 	if !ImGui_ImplGlfw_InitForOpenGL(cast(^GLFWwindow)w.handle, true) {
 		window_destroy(&w)
-		return {}, "failed to initialize the GLFW backend"
+		return {}, strings.clone("failed to initialize the GLFW backend")
 	}
 	w.glfw_backend = true
 	if !ImGui_ImplOpenGL3_Init("#version 330 core") {
 		window_destroy(&w)
-		return {}, "failed to initialize the OpenGL3 backend"
+		return {}, strings.clone("failed to initialize the OpenGL3 backend")
 	}
 	w.gl_backend = true
 
