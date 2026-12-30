@@ -78,7 +78,7 @@ cmd_new :: proc(h: ^Harness) -> string {
 	if len(conversation) > 0 {
 		if len(h.config.model) == 0 {
 			delete(conversation)
-			return "naming the session: model not configured (set OPENAI_MODEL)"
+			return "naming the session: no model selected"
 		}
 		prompt, perr := load_prompt_file(h.config.config_dir, SESSION_NAME_PROMPT)
 		if perr != "" {
@@ -112,6 +112,7 @@ cmd_new :: proc(h: ^Harness) -> string {
 	}
 	defer delete(name)
 	if berr := archive_collect_blobs(all, &store, &entries); berr != "" do return berr
+	if werr := archive_collect_workspace(h.session.path, &entries); werr != "" do return werr
 
 	stamp := utc_stamp(time.now())
 	stem := fmt.aprintf("%s%s", NEW_ARCHIVE_PREFIX, stamp)
@@ -136,6 +137,15 @@ cmd_new :: proc(h: ^Harness) -> string {
 	cleanup_err := remove_files(retired)
 	attach_cleanup_err := ""
 	if cleanup_err == "" do attach_cleanup_err = attachment_store_remove_all(&store)
+	// The workspace was archived with the session; drop the live copy so the
+	// next session starts with an empty workspace directory.
+	workspace_dir := session_workspace_dir(h.session.path)
+	if os.exists(workspace_dir) {
+		if werr := os.remove_all(workspace_dir); werr != nil && cleanup_err == "" && len(attach_cleanup_err) == 0 {
+			attach_cleanup_err = fmt.aprintf("archived the workspace, but removing %s failed: %v", workspace_dir, werr)
+		}
+	}
+	delete(workspace_dir)
 	sync.mutex_lock(&h.state_mutex)
 	session_reset(&h.session)
 	sync.mutex_unlock(&h.state_mutex)
@@ -301,8 +311,10 @@ cmd_load_target :: proc(h: ^Harness, target: string) -> string {
 	session_file_name := ""
 	extra := make([dynamic]Archive_Entry, 0, 4)
 	blobs := make([dynamic]Archive_Entry, 0, 8)
+	workspace_entries := make([dynamic]Archive_Entry, 0, 8)
 	defer delete(extra)
 	defer delete(blobs)
+	defer delete(workspace_entries)
 	for e in entries {
 		if e.name == SESSION_NAME_ENTRY do continue
 		if strings.has_prefix(e.name, ARCHIVE_ATTACHMENT_PREFIX) {
@@ -310,6 +322,13 @@ cmd_load_target :: proc(h: ^Harness, target: string) -> string {
 				return fmt.aprintf("reading %s: unsafe attachment entry %q", target, e.name)
 			}
 			append(&blobs, e)
+			continue
+		}
+		if strings.has_prefix(e.name, ARCHIVE_WORKSPACE_PREFIX) {
+			if _, is_workspace := archive_workspace_relative(e.name); !is_workspace {
+				return fmt.aprintf("reading %s: unsafe workspace entry %q", target, e.name)
+			}
+			append(&workspace_entries, e)
 			continue
 		}
 		if is_compaction_archive_name(e.name) {
@@ -399,6 +418,42 @@ cmd_load_target :: proc(h: ^Harness, target: string) -> string {
 		return fmt.aprintf("writing %s: %s", h.session.path, werr)
 	}
 
+	// The session workspace is staged under the workspaces directory so the
+	// rename into place cannot cross filesystems.
+	staged_workspace := ""
+	staged_workspaces_parent := join_path(dir, WORKSPACE_DIR)
+	defer delete(staged_workspaces_parent)
+	if len(workspace_entries) > 0 {
+		staged_workspace = fmt.aprintf("%s/.restore-%s", staged_workspaces_parent, stage_id)
+		if merr := os.make_directory_all(staged_workspace); merr != nil {
+			delete(staged_workspace)
+			return fmt.aprintf("staging workspace: %v", merr)
+		}
+	}
+	defer {
+		if len(staged_workspace) > 0 {
+			os.remove_all(staged_workspace)
+			delete(staged_workspace)
+		}
+	}
+	for e in workspace_entries {
+		rel, _ := archive_workspace_relative(e.name)
+		dest := join_path(staged_workspace, rel)
+		parent := os.dir(dest)
+		if len(parent) > 0 {
+			// make_directory_all reports an existing directory as an error.
+			if merr := os.make_directory_all(parent); merr != nil && !os.exists(parent) {
+				delete(parent)
+				delete(dest)
+				return fmt.aprintf("staging workspace entry %s: %v", e.name, merr)
+			}
+		}
+		werr := write_restored_file(dest, e.content)
+		delete(parent)
+		delete(dest)
+		if werr != "" do return fmt.aprintf("staging workspace entry %s: %s", e.name, werr)
+	}
+
 	// Retire the session being replaced first, exactly as /new would.
 	if nerr := cmd_new(h); nerr != "" do return nerr
 
@@ -429,6 +484,24 @@ cmd_load_target :: proc(h: ^Harness, target: string) -> string {
 		delete(staged_extra[i])
 		staged_extra[i] = ""
 	}
+	// The retired session's workspace was removed by cmd_new; put the
+	// archive's workspace back so tools see the material the session carried.
+	final_workspace := session_workspace_dir(h.session.path)
+	if len(staged_workspace) > 0 {
+		if os.exists(final_workspace) do _ = os.remove_all(final_workspace)
+		if merr := os.make_directory_all(staged_workspaces_parent); merr != nil && !os.exists(staged_workspaces_parent) {
+			delete(final_workspace)
+			return fmt.aprintf("restoring workspace: %v", merr)
+		}
+		if rerr := os.rename(staged_workspace, final_workspace); rerr != nil {
+			delete(final_workspace)
+			return fmt.aprintf("restoring workspace: %v", rerr)
+		}
+		delete(staged_workspace)
+		staged_workspace = ""
+	}
+	delete(final_workspace)
+
 	if rerr := os.rename(staged_session, h.session.path); rerr != nil {
 		return fmt.aprintf("writing %s: %v", h.session.path, rerr)
 	}
@@ -588,6 +661,10 @@ attachment_note :: proc(attachments: []Attachment) -> string {
 	}
 }
 
+// serialize_conversation renders the conversation for a summarization prompt.
+// It must match what the live request would carry for the same items: the
+// summary is a stand-in for the live context, so anything the provider never
+// sees must not be summarized.
 serialize_conversation :: proc(items: []StoredItem) -> string {
 	b := strings.builder_make()
 	defer delete(b.buf)
@@ -609,9 +686,15 @@ serialize_conversation :: proc(items: []StoredItem) -> string {
 			if len(it.content) > 0 do append_part(&b, &first, fmt.aprintf("[Assistant]: %s", it.content))
 		case "reasoning":
 			if r, ok := it.reasoning.?; ok {
+				// Mirror reasoning_input: the live request sends the content parts
+				// when there are any and only falls back to the summary, so
+				// serializing both would send text the live context never carried.
 				thinking := strings.builder_make()
-				for p in r.content do strings.write_string(&thinking, p.text)
-				for p in r.summary do strings.write_string(&thinking, p.text)
+				if len(r.content) > 0 {
+					for p in r.content do strings.write_string(&thinking, p.text)
+				} else {
+					for p in r.summary do strings.write_string(&thinking, p.text)
+				}
 				text := strings.trim_space(strings.to_string(thinking))
 				if len(text) > 0 do append_part(&b, &first, fmt.aprintf("[Assistant thinking]: %s", text))
 				delete(thinking.buf)
@@ -619,11 +702,26 @@ serialize_conversation :: proc(items: []StoredItem) -> string {
 		case "function_call":
 			append_part(&b, &first, fmt.aprintf("[Assistant tool calls]: %s", format_tool_call(it)))
 		case "function_call_output":
-			if len(it.output) > 0 || len(it.attachments) > 0 {
-				text := truncate_for_summary(it.output, TOOL_RESULT_SUMMARY_CHARS)
+			// Mirror the live request: an omitted body is replaced by its short
+			// placeholder, never re-serialized from the retained text. The live
+			// request sends the placeholder (resolve_output_text), so summarizing
+			// it.output here would send content the live context no longer
+			// carries -- and it.output_size is small enough that the token
+			// estimate does not count it, so the summary request could blow the
+			// window on a session the UI reports as only partly full.
+			body := ""
+			if it.output_omitted {
+				body = output_placeholder(it, "omitted")
+			} else {
+				body = truncate_for_summary(it.output, TOOL_RESULT_SUMMARY_CHARS)
+			}
+			if len(body) > 0 || len(it.attachments) > 0 {
+				text := body
 				if note := attachment_note(it.attachments); len(note) > 0 {
 					if len(text) > 0 {
-						text = fmt.aprintf("%s\n%s", text, note)
+						joined := fmt.aprintf("%s\n%s", text, note)
+						delete(text)
+						text = joined
 					} else {
 						text = strings.clone(note)
 					}
@@ -631,6 +729,8 @@ serialize_conversation :: proc(items: []StoredItem) -> string {
 				}
 				append_part(&b, &first, fmt.aprintf("[Tool result]: %s", text))
 				delete(text)
+			} else {
+				delete(body)
 			}
 		}
 	}
@@ -798,7 +898,7 @@ build_compacted_items :: proc(items: []StoredItem, first_kept: int, summary_item
 
 cmd_compact :: proc(h: ^Harness, args: []string) -> string {
 	if len(args) > 0 do return "takes no arguments"
-	if len(h.config.model) == 0 do return "model not configured (set OPENAI_MODEL)"
+	if len(h.config.model) == 0 do return "no model selected"
 	if len(h.session.path) == 0 do return "no session file to compact"
 	if !os.exists(h.session.path) {
 		h_emit_note(h, fmt.aprintf("nothing to compact: no session file at %s", h.session.path))
@@ -946,7 +1046,7 @@ describe_conversation :: proc(items: []StoredItem) -> string {
 
 cmd_desc :: proc(h: ^Harness, args: []string) -> string {
 	if len(args) > 0 do return "takes no arguments"
-	if len(h.config.model) == 0 do return "model not configured (set OPENAI_MODEL)"
+	if len(h.config.model) == 0 do return "no model selected"
 	conversation := describe_conversation(h.session.items[:])
 	if len(conversation) == 0 {
 		delete(conversation)

@@ -54,7 +54,7 @@ Command_Info :: struct {
 command_table := [?]Command_Info{
 	{"help", "list all slash commands", false},
 	{"context", "context size and maximum for this session", false},
-	{"models", "list the endpoint's models and their supported reasoning levels", false},
+	{"models", "list configured providers/models and annotate with the endpoint's live list", false},
 	{"desc", "describe the work done in this session in a sentence or two", true},
 	{"compact", "replace older conversation with a summary, archiving the session", true},
 	{"shake", "drop all attachments and large tool outputs", false},
@@ -120,7 +120,7 @@ context_line :: proc(h: ^harness.Harness) -> string {
 		}
 	}
 	if info.limit == 0 {
-		return fmt.aprintf("context: %s tokens%s (maximum unknown; set MIAGENT_CONTEXT_LIMIT)",
+		return fmt.aprintf("context: %s tokens%s (maximum unknown for the selected model)",
 			commas(info.tokens), note)
 	}
 	return fmt.aprintf("context: %s / %s tokens (%.1f%%%s)",
@@ -131,7 +131,43 @@ context_line :: proc(h: ^harness.Harness) -> string {
 main :: proc() {
 	args := os.args
 	if len(args) < 2 do usage()
-	prompt := strings.join(args[1:], " ")
+
+	// Leading --model/--effort flags configure this run's selection; the rest
+	// of the command line is the prompt, space-joined as before.
+	model_flag := ""
+	effort_flag := ""
+	prompt_args := make([dynamic]string, 0, len(args))
+	i := 1
+	for i < len(args) {
+		arg := args[i]
+		if arg == "--model" || arg == "--effort" {
+			if i + 1 >= len(args) {
+				fmt.eprintf("Error: %s needs a value\n", arg)
+				os.exit(2)
+			}
+			if arg == "--model" {
+				model_flag = args[i + 1]
+			} else {
+				effort_flag = args[i + 1]
+			}
+			i += 2
+			continue
+		}
+		if strings.has_prefix(arg, "--model=") {
+			model_flag = arg[len("--model="):]
+			i += 1
+			continue
+		}
+		if strings.has_prefix(arg, "--effort=") {
+			effort_flag = arg[len("--effort="):]
+			i += 1
+			continue
+		}
+		append(&prompt_args, arg)
+		i += 1
+	}
+	if len(prompt_args) == 0 do usage()
+	prompt := strings.join(prompt_args[:], " ")
 	defer delete(prompt)
 
 	install_signal_handlers()
@@ -143,6 +179,23 @@ main :: proc() {
 	}
 	defer harness.harness_destroy(&h)
 
+	if len(model_flag) == 0 {
+		model_flag = os.get_env("MIAGENT_MODEL", context.temp_allocator)
+	}
+	if len(effort_flag) == 0 {
+		effort_flag = os.get_env("MIAGENT_EFFORT", context.temp_allocator)
+	}
+	model_ref := strings.trim_space(model_flag)
+	if len(model_ref) == 0 {
+		model_ref = harness.harness_single_model_ref(&h)
+	}
+	if len(model_ref) > 0 {
+		if sel_err := harness.harness_apply_model_ref(&h, model_ref, effort_flag); sel_err != "" {
+			fmt.eprintln("Error:", sel_err)
+			os.exit(1)
+		}
+	}
+
 	notes := harness.harness_startup_notes(&h)
 	defer delete(notes)
 	model := harness.harness_model(&h)
@@ -151,11 +204,6 @@ main :: proc() {
 		for line in strings.split(notes, "\n") {
 			trimmed := strings.trim_space(line)
 			if len(trimmed) == 0 do continue
-			// The harness keeps these as startup notes so a GUI can show
-			// them; the CLI reports them only when a prompt actually needs
-			// the model, exactly as the Go CLI does.
-			if trimmed == "OPENAI_MODEL is not set; the agent cannot run until it is configured" do continue
-			if trimmed == "OPENAI_API_KEY is not set" do continue
 			fmt.eprintln("Warning:", line)
 		}
 	}
@@ -171,7 +219,7 @@ main :: proc() {
 		cmd, found := find_command(command_name)
 		if !found do unknown_command(command_name)
 		if cmd.need_model && len(model) == 0 {
-			fmt.eprintf("Error: /%s needs a model (set OPENAI_MODEL)\n", cmd.name)
+			fmt.eprintf("Error: /%s needs a model (use --model provider/model or configure models.json)\n", cmd.name)
 			os.exit(1)
 		}
 		if command_name == "help" {
@@ -194,7 +242,7 @@ main :: proc() {
 	}
 
 	if !is_command && len(model) == 0 {
-		fmt.eprintln("Error: model not specified (set OPENAI_MODEL)")
+		fmt.eprintln("Error: no model selected (use --model provider/model or configure models.json)")
 		os.exit(1)
 	}
 

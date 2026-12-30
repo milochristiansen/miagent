@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "providers": [
+    {
+      "id": "deepseek",
+      "label": "DeepSeek",
+      "adapter": "openai-compatible",
+      "endpoint": "https://api.deepseek.com/v1",
+      "api_key_env": "DEEPSEEK_API_KEY",
+      "models": [
+        {
+          "id": "deepseek-chat",
+          "label": "DeepSeek Chat",
+          "context_max": 128000,
+          "max_output": 8192,
+          "efforts": ["low", "medium", "high"]
+        }
+      ]
+    },
+    {
+      "id": "opencode-go",
+      "label": "OpenCode Go",
+      "adapter": "opencode-go",
+      "api_key_env": "OPENCODE_API_KEY",
+      "user_agent": "MiAgentDesktop/0.1"
+    }
+  ]
+}

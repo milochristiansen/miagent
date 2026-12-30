@@ -29,10 +29,25 @@ Config :: struct {
 	// environment > project .env > installation .env.
 	env: map[string]string,
 
-	api_key:          string,
-	base_url:         string,
-	model:            string,
-	reasoning_effort: string,
+	// Provider/model registry loaded from models.json (static config only).
+	providers:       []Provider_Spec,
+	registry_notes:  string,
+
+	// Derived from the frontend-supplied selection. Empty until a selection is
+	// applied; these are never read from the environment.
+	selection:          Selection,
+	has_selection:      bool,
+	provider_id:        string,
+	provider_label:     string,
+	model_label:        string,
+	adapter_id:         Adapter_Id,
+	model_context_max:  int,
+	model_efforts:      []string,
+	model_efforts_known: bool,
+	api_key:            string,
+	base_url:           string,
+	model:              string,
+	reasoning_effort:   string,
 
 	instructions: string,
 
@@ -70,10 +85,21 @@ config_destroy :: proc(c: ^Config) {
 	delete(c.config_dir)
 	delete(c.state_dir)
 	delete(c.session_path)
-	delete(c.api_key)
+	providers_destroy(c.providers)
+	delete(c.registry_notes)
+	c.providers = nil
+	c.registry_notes = ""
+	selection_destroy(&c.selection)
+	delete(c.provider_id)
+	delete(c.provider_label)
+	delete(c.model_label)
 	delete(c.base_url)
 	delete(c.model)
 	delete(c.reasoning_effort)
+	delete(c.api_key)
+	for e in c.model_efforts do delete(e)
+	delete(c.model_efforts)
+	c.model_efforts = nil
 	delete(c.instructions)
 	delete(c.setup_error)
 	for key, value in c.env {
@@ -369,11 +395,6 @@ config_load_for :: proc(project_dir: string) -> Config {
 		c.setup_error = join_notes(c.setup_error, err)
 	}
 
-	c.api_key = config_env_or(&c, "OPENAI_API_KEY", "")
-	c.base_url = config_env_or(&c, "OPENAI_BASE_URL", "")
-	c.model = config_env_or(&c, "OPENAI_MODEL", "")
-	c.reasoning_effort = strings.to_lower(strings.trim_space(config_env_or(&c, "OPENAI_REASONING_EFFORT", "")))
-
 	if v, ok := lookup_env(&c, SESSION_ENV); ok && len(v) > 0 {
 		if os.is_absolute_path(v) {
 			c.session_path = strings.clone(v)
@@ -385,11 +406,15 @@ config_load_for :: proc(project_dir: string) -> Config {
 		os.make_directory_all(c.state_dir)
 	}
 
+	// Static provider/model registry. No selection is resolved here: frontends
+	// supply the selection explicitly (gui.json, MiMail config, CLI flags, or a
+	// session sidecar).
+	providers, reg_notes := registry_load(&c)
+	c.providers = providers
+	c.registry_notes = reg_notes
+
 	value: int
 	err: string
-	value, err = parse_positive_env(&c, "MIAGENT_CONTEXT_LIMIT", 0)
-	if err != "" do c.setup_error = join_notes(c.setup_error, err)
-	c.context_limit = value
 	value, err = parse_nonneg_env(&c, "MIAGENT_CONTEXT_HEADROOM", 10)
 	if err != "" do c.setup_error = join_notes(c.setup_error, err)
 	c.context_headroom = value

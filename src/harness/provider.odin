@@ -42,6 +42,45 @@ foreign harness_http {
 		errcap: uint,
 		cancel: ^i32,
 	) -> i32 ---
+	mi_http_post_stream_headers :: proc(
+		url: cstring,
+		headers: [^]cstring,
+		header_count: i32,
+		user_agent: cstring,
+		body: cstring,
+		body_len: uint,
+		fn: MI_HTTP_Write_Fn,
+		userdata: rawptr,
+		errbuf: [^]u8,
+		errcap: uint,
+		cancel: ^i32,
+	) -> i32 ---
+	mi_http_post_stream_headers_retry :: proc(
+		url: cstring,
+		headers: [^]cstring,
+		header_count: i32,
+		user_agent: cstring,
+		body: cstring,
+		body_len: uint,
+		fn: MI_HTTP_Write_Fn,
+		userdata: rawptr,
+		errbuf: [^]u8,
+		errcap: uint,
+		cancel: ^i32,
+		retry_after: [^]u8,
+		retry_after_cap: uint,
+	) -> i32 ---
+	mi_http_get_buffered_headers :: proc(
+		url: cstring,
+		headers: [^]cstring,
+		header_count: i32,
+		user_agent: cstring,
+		out: [^]u8,
+		outcap: uint,
+		outlen: ^uint,
+		errbuf: [^]u8,
+		errcap: uint,
+	) -> i32 ---
 	mi_gzip_compress :: proc(data: rawptr, len: uint, out: ^^u8, outlen: ^uint) -> i32 ---
 	mi_gzip_decompress :: proc(data: rawptr, len: uint, out: ^^u8, outlen: ^uint) -> i32 ---
 	mi_free :: proc(p: rawptr) ---
@@ -57,7 +96,6 @@ foreign harness_http {
 	mi_kill_process_tree :: proc(pid: i32) -> i32 ---
 }
 
-DEFAULT_BASE_URL :: "https://api.openai.com/v1"
 MODEL_IDLE_TIMEOUT_SECONDS :: 120
 MAX_MODEL_RETRIES :: 5
 MAX_MODEL_CONTINUATIONS :: 10
@@ -72,13 +110,6 @@ cstring_copy :: proc(s: string) -> cstring {
 	copy(b, s)
 	b[len(s)] = 0
 	return cstring(raw_data(b))
-}
-
-responses_url :: proc(base_url: string) -> string {
-	base := strings.trim_space(base_url)
-	if len(base) == 0 do base = DEFAULT_BASE_URL
-	for len(base) > 0 && base[len(base) - 1] == '/' do base = base[:len(base) - 1]
-	return fmt.aprintf("%s/responses", base)
 }
 
 // --- JSON helpers ----------------------------------------------------------
@@ -534,6 +565,12 @@ Turn_Accum :: struct {
 	got_usage: bool,
 	progress: bool,
 	err: string,
+	// http_status is the provider's HTTP status for a failed attempt (0 when
+	// the request succeeded and the stream failed, negative for a transport
+	// error). run_model_turn needs it to tell a rate limit from a rejection.
+	http_status: int,
+	// retry_after is the server's Retry-After header, empty when absent.
+	retry_after: string,
 }
 
 turn_accum_init :: proc() -> Turn_Accum {
@@ -559,6 +596,7 @@ turn_accum_destroy :: proc(a: ^Turn_Accum) {
 	for &it in a.final_items do item_destroy(&it)
 	delete(a.final_items)
 	delete(a.err)
+	delete(a.retry_after)
 }
 
 // append_owned grows *dst by suffix and releases the previous value. The
@@ -736,12 +774,16 @@ parse_usage :: proc(response: json.Value) -> (Usage, bool) {
 }
 
 SSE_State :: struct {
-	h:         ^Harness,
-	turn:      ^Turn_Accum,
-	pending:   strings.Builder,
-	data:      strings.Builder,
-	aborted:   bool,
-	emit_live: bool,
+	h:              ^Harness,
+	turn:           ^Turn_Accum,
+	pending:        strings.Builder,
+	data:           strings.Builder,
+	aborted:        bool,
+	emit_live:      bool,
+}
+
+handle_stream_payload :: proc(state: ^SSE_State, payload: string) {
+	handle_stream_event(state, payload)
 }
 
 sse_write_cb :: proc "c" (userdata: rawptr, data: cstring, size: uint) -> uint {
@@ -765,7 +807,7 @@ sse_write_cb :: proc "c" (userdata: rawptr, data: cstring, size: uint) -> uint {
 		if len(line) == 0 {
 			if strings.builder_len(state.data) > 0 {
 				payload := strings.to_string(state.data)
-				handle_stream_event(state, payload)
+				handle_stream_payload(state, payload)
 				strings.builder_reset(&state.data)
 			}
 			continue
@@ -946,11 +988,48 @@ marshal_request :: proc(request: Request) -> ([]byte, json.Marshal_Error) {
 	return json.marshal(request, {sort_maps_by_key = true})
 }
 
+// h_call_context builds the provider/model request context for the harness's
+// current selection. Returns false when the config has no usable selection.
+h_call_context :: proc(h: ^Harness) -> (ctx: Call_Context, ok: bool) {
+	if !h.config.has_selection || len(h.config.model) == 0 do return {}, false
+	pi := find_provider_index(h.config.providers, h.config.provider_id)
+	if pi < 0 do return {}, false
+	provider := &h.config.providers[pi]
+	model_ptr: ^Model_Spec
+	if mi := find_model_index(provider.catalog, h.config.model); mi >= 0 {
+		model_ptr = &provider.catalog[mi]
+	}
+	ctx = Call_Context{
+		cfg      = &h.config,
+		provider = provider,
+		model    = model_ptr,
+		api_key  = h.config.api_key,
+	}
+	return ctx, true
+}
+
+h_request_session_id :: proc(h: ^Harness) -> string {
+	if len(h.session.path) > 0 do return session_id_for_path(h.session.path)
+	return session_id_for_feature("completion", h.config.project_dir)
+}
+
 // stream_model_turn performs one streaming request. On success it returns the
 // response items and usage. On failure it returns the partial items plus
 // whether any model output arrived.
 stream_model_turn :: proc(h: ^Harness, input: []json.Value, tools: []json.Value, emit_live := true) -> (Turn_Accum, string) {
 	a := turn_accum_init()
+	if len(h.config.model) == 0 || !h.config.has_selection {
+		a.err = strings.clone("no model selected: choose a provider and model")
+		return a, a.err
+	}
+	ctx, ctx_ok := h_call_context(h)
+	if !ctx_ok {
+		a.err = fmt.aprintf("selected provider %q is not configured", h.config.provider_id)
+		return a, a.err
+	}
+	ctx.session_id = h_request_session_id(h)
+	defer delete(ctx.session_id)
+
 	request := Request{
 		model = h.config.model,
 		instructions = h.config.instructions,
@@ -958,10 +1037,7 @@ stream_model_turn :: proc(h: ^Harness, input: []json.Value, tools: []json.Value,
 		tools = tools,
 		stream = true,
 	}
-	if len(h.config.reasoning_effort) > 0 &&
-	   h.config.reasoning_effort != "none" &&
-	   h.config.reasoning_effort != "off" &&
-	   h.config.reasoning_effort != "default" {
+	if len(h.config.reasoning_effort) > 0 {
 		request.reasoning = Reasoning_Config{effort = h.config.reasoning_effort}
 	}
 	body, jerr := marshal_request(request)
@@ -976,9 +1052,28 @@ stream_model_turn :: proc(h: ^Harness, input: []json.Value, tools: []json.Value,
 		return a, a.err
 	}
 
-	endpoint := responses_url(h.config.base_url)
+	endpoint := adapter_inference_url(ctx.provider)
+	if len(endpoint) == 0 {
+		a.err = fmt.aprintf("provider %s has no endpoint", ctx.provider.id)
+		return a, a.err
+	}
 	defer delete(endpoint)
-	turn_info_request(h, request.model, endpoint, len(input), len(tools), len(body), len(h.config.instructions))
+
+	headers, herr := request_headers(&ctx, true)
+	if herr != "" {
+		a.err = herr
+		return a, a.err
+	}
+	defer free_headers(headers)
+	cs, cerr := headers_to_cstrings(headers)
+	if cerr != "" {
+		a.err = cerr
+		return a, a.err
+	}
+	ua := adapter_user_agent(ctx.provider)
+	defer delete(ua)
+
+	turn_info_request(h, h.config.model, endpoint, len(input), len(tools), len(body), len(h.config.instructions))
 
 	state := SSE_State{h = h, turn = &a, emit_live = emit_live}
 	state.pending = strings.builder_make()
@@ -989,23 +1084,31 @@ stream_model_turn :: proc(h: ^Harness, input: []json.Value, tools: []json.Value,
 	}
 
 	errbuf: [2048]u8
-	status := mi_http_post_stream(
+	retrybuf: [128]u8
+	status := mi_http_post_stream_headers_retry(
 		cstring_copy(endpoint),
-		cstring_copy(h.config.api_key),
+		raw_data(cs),
+		i32(len(cs)),
+		cstring_copy(ua),
 		cstring(raw_data(body)),
 		uint(len(body)),
-		cstring_copy("text/event-stream"),
 		sse_write_cb,
 		&state,
 		&errbuf[0],
 		uint(len(errbuf)),
 		&h.cancel,
+		&retrybuf[0],
+		uint(len(retrybuf)),
 	)
 	if status == -2 || state.aborted || h_cancelled(h) {
 		a.err = strings.clone("interrupted")
 		return a, a.err
 	}
 	if status != 0 {
+		a.http_status = int(status)
+		if retry := strings.trim_space(string(cstring(&retrybuf[0]))); len(retry) > 0 {
+			a.retry_after = strings.clone(retry)
+		}
 		msg := strings.trim_space(string(cstring(&errbuf[0])))
 		if len(msg) == 0 do msg = "request failed"
 		a.err = strings.clone(msg)
@@ -1088,10 +1191,18 @@ response_output_text :: proc(response: json.Value) -> string {
 	return strings.clone(strings.to_string(b))
 }
 
-// summarize is the non-streaming model call /new, /desc, and /compact use.
-// It sends the CLI's summarization request shape: one user message, the given
-// system prompt, max_output_tokens, and reasoning disabled.
+// summarize is the non-streaming model call /new, /desc, /compact, and MiMail's
+// one-shot completions use. It sends one user message with the given system
+// prompt, the caller's max tokens, and reasoning disabled.
 summarize :: proc(h: ^Harness, system, prompt: string, max_tokens: int) -> (string, Usage, string) {
+	if len(h.config.model) == 0 || !h.config.has_selection {
+		return "", Usage{}, "no model selected: choose a provider and model"
+	}
+	ctx, ctx_ok := h_call_context(h)
+	if !ctx_ok do return "", Usage{}, fmt.aprintf("selected provider %q is not configured", h.config.provider_id)
+	ctx.session_id = h_request_session_id(h)
+	defer delete(ctx.session_id)
+
 	input := make([]json.Value, 1)
 	input[0] = message_input("user", "input_text", prompt)
 	defer {
@@ -1106,21 +1217,33 @@ summarize :: proc(h: ^Harness, system, prompt: string, max_tokens: int) -> (stri
 		max_output_tokens = max_tokens,
 		stream = false,
 	}
-	body, jerr := marshal_request(request)
+	data, jerr := marshal_request(request)
 	if jerr != nil do return "", Usage{}, fmt.aprintf("encoding summarization request: %v", jerr)
+	body := data
 	defer delete(body)
 
-	endpoint := responses_url(h.config.base_url)
+	endpoint := adapter_inference_url(ctx.provider)
+	if len(endpoint) == 0 do return "", Usage{}, fmt.aprintf("provider %s has no endpoint", ctx.provider.id)
 	defer delete(endpoint)
+
+	headers, herr := request_headers(&ctx, false)
+	if herr != "" do return "", Usage{}, herr
+	defer free_headers(headers)
+	cs, cerr := headers_to_cstrings(headers)
+	if cerr != "" do return "", Usage{}, cerr
+	ua := adapter_user_agent(ctx.provider)
+	defer delete(ua)
+
 	state := HTTP_Collect_State{body = strings.builder_make()}
 	defer delete(state.body.buf)
 	errbuf: [2048]u8
-	status := mi_http_post_stream(
+	status := mi_http_post_stream_headers(
 		cstring_copy(endpoint),
-		cstring_copy(h.config.api_key),
+		raw_data(cs),
+		i32(len(cs)),
+		cstring_copy(ua),
 		cstring(raw_data(body)),
 		uint(len(body)),
-		cstring_copy("application/json"),
 		http_collect_cb,
 		&state,
 		&errbuf[0],
@@ -1149,7 +1272,10 @@ summarize :: proc(h: ^Harness, system, prompt: string, max_tokens: int) -> (stri
 		}
 		return "", Usage{}, fmt.aprintf("summarization response %s", msg)
 	}
+
 	extracted := response_output_text(value)
+	u: Usage
+	if parsed, uok := parse_usage(value); uok do u = parsed
 	text := strings.trim_space(extracted)
 	if len(text) == 0 {
 		delete(extracted)
@@ -1157,167 +1283,93 @@ summarize :: proc(h: ^Harness, system, prompt: string, max_tokens: int) -> (stri
 	}
 	result := strings.clone(text)
 	delete(extracted)
-	u: Usage
-	if parsed, uok := parse_usage(value); uok do u = parsed
 	return result, u, ""
 }
 
-
 // --- model listing (/models) ----------------------------------------------
 
-Model_Info :: struct {
-	id:      string,
-	efforts: []string,
-	known:   bool,
-}
-
-endpoint_label :: proc(base_url: string) -> string {
-	base := strings.trim_space(base_url)
-	if len(base) == 0 do return strings.clone(DEFAULT_BASE_URL)
-	for len(base) > 0 && base[len(base) - 1] == '/' do base = base[:len(base) - 1]
-	return strings.clone(base)
-}
-
-models_url :: proc(base_url: string) -> string {
-	base := endpoint_label(base_url)
-	defer delete(base)
-	return fmt.aprintf("%s/models", base)
-}
-
-normalize_efforts :: proc(input: []string) -> []string {
-	documented := [4]string{"minimal", "low", "medium", "high"}
-	seen := make(map[string]bool, context.temp_allocator)
-	order := make([dynamic]string, 0, len(input))
-	for raw in input {
-		e := strings.to_lower(strings.trim_space(raw))
-		if len(e) == 0 || seen[e] do continue
-		seen[e] = true
-		append(&order, e)
+model_list_text :: proc(h: ^Harness) -> (string, string) {
+	b := strings.builder_make()
+	if len(h.config.providers) == 0 {
+		strings.write_string(&b, "no model providers configured (create models.json)\n")
+		return strings.to_string(b), ""
 	}
-	out := make([dynamic]string, 0, len(order))
-	for e in documented {
-		if seen[e] {
-			append(&out, strings.clone(e))
-			delete_key(&seen, e)
+	for pi in 0 ..< len(h.config.providers) {
+		p := &h.config.providers[pi]
+		if !p.enabled do continue
+		endpoint := provider_endpoint_base(p)
+		fmt.sbprintf(&b, "provider %s (%s)", p.id, adapter_name(p.adapter))
+		if len(endpoint) > 0 do fmt.sbprintf(&b, "  endpoint %s", endpoint)
+		strings.write_string(&b, "\n")
+		width := 0
+		for m in p.catalog do width = max(width, len(m.id))
+		if len(p.catalog) == 0 {
+			strings.write_string(&b, "  (no models)")
+			if p.auto_models do strings.write_string(&b, " — refresh models to discover them")
+			strings.write_string(&b, "\n")
+		}
+		for m in p.catalog {
+			if !m.enabled do continue
+			marker := "  "
+			if h.config.has_selection && h.config.provider_id == p.id && h.config.model == m.id do marker = "* "
+			pad := width - len(m.id)
+			ctx_text := "ctx unknown"
+			if m.context_max > 0 do ctx_text = fmt.tprintf("ctx %d", m.context_max)
+			eff := "effort unknown"
+			if m.efforts_known {
+				if len(m.efforts) == 0 {
+					eff = "no effort"
+				} else {
+					joined := strings.join(m.efforts, ", ")
+					eff = fmt.tprintf("effort %s", joined)
+					delete(joined)
+				}
+			}
+			fmt.sbprintf(&b, "%s%s%s  %s  %s\n", marker, m.id,
+				strings.repeat(" ", pad, context.temp_allocator), ctx_text, eff)
+		}
+		// Diagnostic live listing; failure does not hide the configured catalog.
+		ids, lerr := fetch_remote_model_ids(h, p)
+		if lerr != "" {
+			fmt.sbprintf(&b, "  live: %s\n", lerr)
+		} else {
+			fmt.sbprintf(&b, "  live: endpoint lists %d model%s\n", len(ids), len(ids) == 1 ? "" : "s")
+			for id in ids do delete(id)
+			delete(ids)
 		}
 	}
-	for e in order {
-		if seen[e] {
-			append(&out, strings.clone(e))
-			delete_key(&seen, e)
-		}
+	if h.config.has_selection {
+		eff := len(h.config.reasoning_effort) > 0 ? h.config.reasoning_effort : "default"
+		fmt.sbprintf(&b, "selected: %s/%s (effort %s)\n", h.config.provider_id, h.config.model, eff)
+	} else {
+		strings.write_string(&b, "no model selected\n")
 	}
-	return out[:]
+	return strings.to_string(b), ""
 }
 
-Reasoning_Capability :: struct {
-	match: string,
-	efforts: []string,
-}
-
-reasoning_capabilities := [?]Reasoning_Capability{
-	{"gpt-5-chat", nil},
-	{"gpt-5", {"minimal", "low", "medium", "high"}},
-	{"o4", {"low", "medium", "high"}},
-	{"o3-pro", nil},
-	{"o3-deep-research", nil},
-	{"o3", {"low", "medium", "high"}},
-	{"o1", {"low", "medium", "high"}},
-	{"gpt-4o", nil},
-	{"gpt-4.1", nil},
-	{"gpt-4", nil},
-	{"gpt-3", nil},
-	{"chatgpt", nil},
-	{"embedding", nil},
-	{"whisper", nil},
-	{"tts", nil},
-	{"dall-e", nil},
-	{"moderation", nil},
-}
-
-infer_reasoning_efforts :: proc(id: string) -> ([]string, bool) {
-	lower := strings.to_lower(id)
-	for c in reasoning_capabilities {
-		if strings.contains(lower, c.match) {
-			out := make([]string, len(c.efforts))
-			for e, i in c.efforts do out[i] = strings.clone(e)
-			return out, true
-		}
-	}
-	return nil, false
-}
-
-annotate_model :: proc(id: string, reported: []string) -> Model_Info {
-	m := Model_Info{id = strings.clone(id)}
-	if efforts := normalize_efforts(reported); len(efforts) > 0 {
-		m.efforts = efforts
-		m.known = true
-		return m
-	}
-	if efforts, known := infer_reasoning_efforts(id); known {
-		m.efforts = efforts
-		m.known = true
-	}
-	return m
-}
-
-model_destroy :: proc(m: ^Model_Info) {
-	delete(m.id)
-	for e in m.efforts do delete(e)
-	delete(m.efforts)
-	m^ = {}
-}
-
-model_list_destroy :: proc(models: []Model_Info) {
-	for &m in models do model_destroy(&m)
-	delete(models)
-}
-
-reported_efforts :: proc(obj: json.Object) -> []string {
-	if rv, ok := jobj(jget(obj, "reasoning")); ok {
-		if arr, aok := jarr(jget(rv, "supported_efforts")); aok && len(arr) > 0 {
-			out := make([]string, len(arr))
-			for v, i in arr do out[i] = jstr(v)
-			return out
-		}
-		if arr, aok := jarr(jget(rv, "efforts")); aok && len(arr) > 0 {
-			out := make([]string, len(arr))
-			for v, i in arr do out[i] = jstr(v)
-			return out
-		}
-		if one := jstr(jget(rv, "supported_effort")); len(one) > 0 {
-			out := make([]string, 1)
-			out[0] = one
-			return out
-		}
-	}
-	if arr, ok := jarr(jget(obj, "reasoning_efforts")); ok && len(arr) > 0 {
-		out := make([]string, len(arr))
-		for v, i in arr do out[i] = jstr(v)
-		return out
-	}
-	if arr, ok := jarr(jget(obj, "supported_reasoning_levels")); ok && len(arr) > 0 {
-		out := make([]string, len(arr))
-		for v, i in arr do out[i] = jstr(v)
-		return out
-	}
-	return nil
-}
-
-fetch_models :: proc(h: ^Harness) -> ([]Model_Info, string) {
+fetch_remote_model_ids :: proc(h: ^Harness, p: ^Provider_Spec) -> ([]string, string) {
 	MAX_MODELS_BYTES :: 8 << 20
+	url := adapter_models_url(p)
+	if len(url) == 0 do return nil, strings.clone("no model list URL")
+	defer delete(url)
+	ua := adapter_user_agent(p)
+	defer delete(ua)
+	dctx := Discovery_Context{cfg = &h.config, provider = p, api_key = p.api_key_resolved, user_agent = ua}
+	headers, herr := discovery_headers(&dctx)
+	if herr != "" do return nil, herr
+	defer free_headers(headers)
+	cs, cerr := headers_to_cstrings(headers)
+	if cerr != "" do return nil, cerr
+
 	buf := make([]u8, MAX_MODELS_BYTES)
 	defer delete(buf)
-	errbuf: [2048]u8
+	errcap := 4096
+	errbuf := make([]u8, errcap)
+	defer delete(errbuf)
 	outlen: uint
-	status := mi_http_get_buffered(
-		cstring_copy(models_url(h.config.base_url)),
-		cstring_copy(h.config.api_key),
-		raw_data(buf),
-		uint(len(buf)),
-		&outlen,
-		&errbuf[0],
-		uint(len(errbuf)),
+	status := mi_http_get_buffered_headers(
+		cstring_copy(url), raw_data(cs), i32(len(cs)), cstring_copy(ua),
+		raw_data(buf), uint(len(buf)), &outlen, raw_data(errbuf), uint(errcap),
 	)
 	if status != 0 {
 		msg := strings.trim_space(string(cstring(&errbuf[0])))
@@ -1325,68 +1377,28 @@ fetch_models :: proc(h: ^Harness) -> ([]Model_Info, string) {
 		return nil, strings.clone(msg)
 	}
 	payload := string(buf[:outlen])
-	if len(strings.trim_space(payload)) == 0 do return nil, "model list: empty response"
-	root, err := json.parse_string(payload)
-	if err != nil do return nil, fmt.aprintf("model list: %v", err)
+	root, perr := json.parse_string(payload)
+	if perr != nil do return nil, fmt.aprintf("model list: %v", perr)
 	defer json.destroy_value(root)
-	ro, ok := jobj(root)
-	if !ok do return nil, "model list: unexpected response"
-	data, ok2 := jarr(jget(ro, "data"))
-	if !ok2 do return nil, "model list: response has no data array"
-	models := make([dynamic]Model_Info, 0, len(data))
-	for raw in data {
-		obj, oo := jobj(raw)
-		if !oo do continue
-		id := strings.trim_space(jstr(jget(obj, "id")))
-		if len(id) == 0 do continue
-		reported := reported_efforts(obj)
-		append(&models, annotate_model(id, reported))
-		delete(reported)
+	out := make([dynamic]string, 0, 16)
+	if ro, rok := jobj(root); rok {
+		data: json.Array
+		if d, dok := jarr(jget(ro, "data")); dok {
+			data = d
+		} else if d2, dok2 := jarr(jget(ro, "models")); dok2 {
+			data = d2
+		}
+		for raw in data {
+			if obj, ook := jobj(raw); ook {
+				id := strings.trim_space(jstr(jget(obj, "id")))
+				if len(id) > 0 do append(&out, strings.clone(id))
+			} else if s2, sok := raw.(json.String); sok {
+				id := strings.trim_space(string(s2))
+				if len(id) > 0 do append(&out, strings.clone(id))
+			}
+		}
 	}
-	return models[:], ""
-}
-
-reasoning_summary :: proc(m: Model_Info) -> string {
-	if !m.known do return strings.clone("reasoning: unknown")
-	if len(m.efforts) == 0 do return strings.clone("reasoning: none")
-	return fmt.aprintf("reasoning: %s", strings.join(m.efforts, ", "))
-}
-
-pad_right :: proc(s: string, width: int) -> string {
-	if len(s) >= width do return s
-	return strings.concatenate({s, strings.repeat(" ", width - len(s), context.temp_allocator)}, context.temp_allocator)
-}
-
-model_list_text :: proc(h: ^Harness) -> (string, string) {
-	models, err := fetch_models(h)
-	if err != "" do return "", err
-	defer model_list_destroy(models)
-	slice.sort_by(models, proc(a, b: Model_Info) -> bool { return a.id < b.id })
-
-	b := strings.builder_make()
-	endpoint := endpoint_label(h.config.base_url)
-	defer delete(endpoint)
-	fmt.sbprintf(&b, "models at %s (%d):\n", endpoint, len(models))
-	if len(models) == 0 do strings.write_string(&b, "  (none)\n")
-	width := 0
-	for m in models do width = max(width, len(m.id))
-	for m in models {
-		marker := "  "
-		if len(h.config.model) > 0 && m.id == h.config.model do marker = "* "
-		summary := reasoning_summary(m)
-		defer delete(summary)
-		fmt.sbprintf(&b, "%s%s  %s\n", marker, pad_right(m.id, width), summary)
-	}
-	switch {
-	case len(h.config.model) == 0:
-		strings.write_string(&b, "no model configured; set OPENAI_MODEL\n")
-	case len(h.config.reasoning_effort) > 0:
-		fmt.sbprintf(&b, "configured: %s, reasoning effort %q (%s)\n",
-			h.config.model, h.config.reasoning_effort, "OPENAI_REASONING_EFFORT")
-	case:
-		fmt.sbprintf(&b, "configured: %s, reasoning effort default\n", h.config.model)
-	}
-	return strings.to_string(b), ""
+	return out[:], ""
 }
 
 cmd_models :: proc(h: ^Harness) -> string {
@@ -1406,14 +1418,16 @@ Completion_Result :: struct {
 }
 
 // harness_complete_in loads the shared model configuration rooted at
-// project_dir, optionally overrides the model, and performs one non-streaming
-// completion. It does not start a worker or touch sessions.
-harness_complete_in :: proc(project_dir, model, system, prompt: string, max_tokens: int) -> Completion_Result {
+// project_dir, resolves the given model reference ("provider/model" or a bare
+// id), and performs one non-streaming completion. It does not start a worker
+// or touch sessions.
+harness_complete_in :: proc(project_dir, model_ref, system, prompt: string, max_tokens: int) -> Completion_Result {
 	cfg := config_load_for(project_dir)
 	defer config_destroy(&cfg)
-	if len(model) > 0 {
-		delete(cfg.model)
-		cfg.model = strings.clone(model)
+	ref := strings.trim_space(model_ref)
+	if len(ref) == 0 do return Completion_Result{err = strings.clone("no model specified")}
+	if err := config_apply_model_ref(&cfg, ref); err != "" {
+		return Completion_Result{err = err}
 	}
 	h: Harness
 	h.config = cfg

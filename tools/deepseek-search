@@ -10,7 +10,6 @@
 # Key selection, highest precedence first:
 #   1. DEEPSEEK_SEARCH_API_KEY
 #   2. DEEPSEEK_API_KEY
-#   3. OPENAI_API_KEY, but only when OPENAI_MODEL names a DeepSeek model
 #
 # DEEPSEEK_SEARCH_BASE_URL (or DEEPSEEK_BASE_URL / DEEPSEEK_API_BASE_URL) can
 # override https://api.deepseek.com, mostly for testing. A value ending in /v1
@@ -46,16 +45,6 @@ select_key() {
 		printf '%s' "$key"
 		return 0
 	fi
-	model=$(printf '%s' "${OPENAI_MODEL:-}" | tr '[:upper:]' '[:lower:]')
-	case "$model" in
-		*deepseek*)
-			key=$(printf '%s' "${OPENAI_API_KEY:-}" | tr -d '[:space:]')
-			if [ -n "$key" ]; then
-				printf '%s' "$key"
-				return 0
-			fi
-			;;
-	esac
 	return 1
 }
 
@@ -257,7 +246,7 @@ INVOKE)
 		exit 127
 	fi
 	if ! api_key=$(select_key); then
-		echo "deepseek search/fetch: no API key configured (set DEEPSEEK_SEARCH_API_KEY or DEEPSEEK_API_KEY, or use a DeepSeek model with OPENAI_API_KEY)" >&2
+		echo "deepseek search/fetch: no API key configured (set DEEPSEEK_SEARCH_API_KEY or DEEPSEEK_API_KEY)" >&2
 		exit 2
 	fi
 	case "${TGI_TOOL:-}" in

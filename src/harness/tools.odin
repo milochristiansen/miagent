@@ -673,15 +673,24 @@ tool_reader :: proc(r: ^Tool_Reader) {
 	}
 }
 
+// h_tool_working_dir is the directory a TGI tool process runs in, and so the
+// writable root of the bash sandbox. A frontend may point tools at a per-turn
+// workspace (MiMail seeds the session workspace with the email conversation);
+// otherwise tools run in the project directory as before.
+h_tool_working_dir :: proc(h: ^Harness, config: ^Config) -> string {
+	if h != nil && len(h.options.working_dir) > 0 do return h.options.working_dir
+	return config.project_dir
+}
+
 run_tool :: proc(h: ^Harness, config: ^Config, tool: ^Tool, call_id, arguments: string) -> Tool_Result {
 	res := Tool_Result{code = -1}
 	if h_cancelled(h) {
-		res.err = "not executed: interrupted"
+		res.err = strings.clone("not executed: interrupted")
 		return res
 	}
 	if tool.kind == .Frontend {
 		if tool.handler == nil {
-			res.err = "frontend tool has no handler"
+			res.err = strings.clone("frontend tool has no handler")
 			return res
 		}
 		return tool.handler(h, tool.handler_data, call_id, arguments)
@@ -712,14 +721,14 @@ run_tool :: proc(h: ^Harness, config: ^Config, tool: ^Tool, call_id, arguments: 
 
 	stdin_r, stdin_w, stdin_err := os.pipe()
 	if stdin_err != nil {
-		res.err = "creating stdin pipe"
+		res.err = strings.clone("creating stdin pipe")
 		return res
 	}
 	stdout_r, stdout_w, stdout_err := os.pipe()
 	if stdout_err != nil {
 		os.close(stdin_r)
 		os.close(stdin_w)
-		res.err = "creating stdout pipe"
+		res.err = strings.clone("creating stdout pipe")
 		return res
 	}
 	stderr_r, stderr_w, stderr_err := os.pipe()
@@ -728,14 +737,14 @@ run_tool :: proc(h: ^Harness, config: ^Config, tool: ^Tool, call_id, arguments: 
 		os.close(stdin_w)
 		os.close(stdout_r)
 		os.close(stdout_w)
-		res.err = "creating stderr pipe"
+		res.err = strings.clone("creating stderr pipe")
 		return res
 	}
 
 	process, perr := os.process_start({
 		command = []string{tool.exec_path},
 		env = env,
-		working_dir = config.project_dir,
+		working_dir = h_tool_working_dir(h, config),
 		stdin = stdin_r,
 		stdout = stdout_w,
 		stderr = stderr_w,
@@ -794,7 +803,7 @@ run_tool :: proc(h: ^Harness, config: ^Config, tool: ^Tool, call_id, arguments: 
 	res.code = state.exit_code
 	res.stdout = strings.to_string(out_buf)
 	res.stderr = strings.to_string(err_buf)
-	if h_cancelled(h) do res.err = "interrupted"
+	if h_cancelled(h) do res.err = strings.clone("interrupted")
 	if time.tick_since(start) > TOOL_CALL_TIMEOUT {
 		note := fmt.aprintf("tool call timed out after %s\n", "5m")
 		updated := strings.concatenate({res.stderr, note})
@@ -861,21 +870,21 @@ run_internal_tool :: proc(h: ^Harness, config: ^Config, tool: ^Tool, call_id, ar
 	defer json.destroy_value(args_value)
 	args, ok := jobj(args_value)
 	if !ok {
-		res.err = "arguments must be a JSON object"
+		res.err = strings.clone("arguments must be a JSON object")
 		return res
 	}
 
 	switch tool.kind {
 	case .TGI:
-		res.err = "internal tool dispatch received a TGI tool"
+		res.err = strings.clone("internal tool dispatch received a TGI tool")
 		return res
 	case .Frontend:
-		res.err = "internal tool dispatch received a frontend tool"
+		res.err = strings.clone("internal tool dispatch received a frontend tool")
 		return res
 	case .Recall_Attachment:
 		blob := jstr(jget(args, "blob"))
 		if !attachment_store_valid_id(blob) {
-			res.err = "blob must be a 64-character lowercase SHA-256 id"
+			res.err = strings.clone("blob must be a 64-character lowercase SHA-256 id")
 			return res
 		}
 		att, found := find_attachment_meta(h, blob)
@@ -900,7 +909,7 @@ run_internal_tool :: proc(h: ^Harness, config: ^Config, tool: ^Tool, call_id, ar
 	case .Recall_Output:
 		call := jstr(jget(args, "call_id"))
 		if len(call) == 0 {
-			res.err = "call_id is required"
+			res.err = strings.clone("call_id is required")
 			return res
 		}
 		blob, found := find_output_meta(h, call)
@@ -944,7 +953,7 @@ run_internal_tool :: proc(h: ^Harness, config: ^Config, tool: ^Tool, call_id, ar
 		res.err = fmt.aprintf("tool output %s is not in this session", call)
 		return res
 	}
-	res.err = "unsupported internal tool"
+	res.err = strings.clone("unsupported internal tool")
 	return res
 }
 

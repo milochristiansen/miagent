@@ -5,6 +5,7 @@ package harness
 import "core:encoding/json"
 import "core:fmt"
 import "core:os"
+import "core:slice"
 import "core:strconv"
 import "core:strings"
 import "core:time"
@@ -722,6 +723,77 @@ archive_attachment_id :: proc(name: string) -> (string, bool) {
 	id := name[len(ARCHIVE_ATTACHMENT_PREFIX):]
 	if !attachment_store_valid_id(id) do return "", false
 	return id, true
+}
+
+// --- session workspaces in session archives --------------------------------
+
+ARCHIVE_WORKSPACE_PREFIX :: "workspace/"
+
+archive_workspace_name :: proc(rel: string) -> string {
+	return fmt.aprintf("%s%s", ARCHIVE_WORKSPACE_PREFIX, rel)
+}
+
+// archive_workspace_relative validates a "workspace/<relative path>" entry name
+// and returns the relative path. Anything that could escape the workspace
+// directory is rejected.
+archive_workspace_relative :: proc(name: string) -> (rel: string, ok: bool) {
+	if !strings.has_prefix(name, ARCHIVE_WORKSPACE_PREFIX) do return "", false
+	rel = name[len(ARCHIVE_WORKSPACE_PREFIX):]
+	if len(rel) == 0 || os.is_absolute_path(rel) do return "", false
+	parts := strings.split(rel, "/")
+	defer delete(parts)
+	for part in parts {
+		if len(part) == 0 || part == "." || part == ".." do return "", false
+	}
+	return rel, true
+}
+
+// archive_collect_workspace appends every file in the session's workspace as a
+// "workspace/<relative path>" entry, so the material a session worked on
+// travels with the archive. The harness's own scratch directory (.miagent,
+// where the bash sandbox keeps its /tmp) and symlinks are skipped. A session
+// without a workspace adds nothing.
+archive_collect_workspace :: proc(session_path: string, entries: ^[dynamic]Archive_Entry) -> string {
+	workspace := session_workspace_dir(session_path)
+	defer delete(workspace)
+	if !os.exists(workspace) do return ""
+
+	pending := make([dynamic]string, 0, 4)
+	defer {
+		for rel in pending do delete(rel)
+		delete(pending)
+	}
+	append(&pending, strings.clone(""))
+	for len(pending) > 0 {
+		rel_dir := pending[0]
+		ordered_remove(&pending, 0)
+		defer delete(rel_dir)
+		full := len(rel_dir) == 0 ? strings.clone(workspace) : join_path(workspace, rel_dir)
+		defer delete(full)
+		items, err := os.read_all_directory_by_path(full, context.temp_allocator)
+		if err != nil do continue
+		// Sorting makes the archive deterministic regardless of directory order.
+		slice.sort_by(items, proc(a, b: os.File_Info) -> bool { return a.name < b.name })
+		for item in items {
+			if item.type == .Directory {
+				if item.name == STATE_DIR do continue
+				rel := len(rel_dir) == 0 ? strings.clone(item.name) : join_path(rel_dir, item.name)
+				append(&pending, rel)
+				continue
+			}
+			if item.type != .Regular do continue
+			data, rerr := os.read_entire_file(item.fullpath, context.allocator)
+			if rerr != nil do return fmt.aprintf("reading workspace file %s: %v", item.fullpath, rerr)
+			rel := len(rel_dir) == 0 ? strings.clone(item.name) : join_path(rel_dir, item.name)
+			append(entries, Archive_Entry{
+				name = archive_workspace_name(rel),
+				content = strings.clone(string(data)),
+			})
+			delete(rel)
+			delete(data)
+		}
+	}
+	return ""
 }
 
 // archive_collect_blobs appends every blob referenced by the given session

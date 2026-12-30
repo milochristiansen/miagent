@@ -337,7 +337,9 @@ Harness_Snapshot :: struct {
 	config_dir:         string,
 	state_dir:          string,
 	session_path:       string,
+	provider:           string,
 	model:              string,
+	model_label:        string,
 	base_url:           string,
 	reasoning_effort:   string,
 	api_key_set:        bool,
@@ -373,7 +375,9 @@ harness_snapshot_destroy :: proc(s: ^Harness_Snapshot) {
 	delete(s.config_dir)
 	delete(s.state_dir)
 	delete(s.session_path)
+	delete(s.provider)
 	delete(s.model)
+	delete(s.model_label)
 	delete(s.base_url)
 	delete(s.reasoning_effort)
 	delete(s.startup_notes)
@@ -398,7 +402,9 @@ harness_snapshot :: proc(h: ^Harness) -> Harness_Snapshot {
 	s.config_dir = strings.clone(h.config.config_dir)
 	s.state_dir = strings.clone(h.config.state_dir)
 	s.session_path = strings.clone(h.config.session_path)
+	s.provider = len(h.config.provider_id) > 0 ? fmt.aprintf("%s (%s)", h.config.provider_label, h.config.provider_id) : ""
 	s.model = strings.clone(h.config.model)
+	s.model_label = strings.clone(h.config.model_label)
 	s.base_url = strings.clone(h.config.base_url)
 	s.reasoning_effort = strings.clone(h.config.reasoning_effort)
 	s.api_key_set = len(h.config.api_key) > 0

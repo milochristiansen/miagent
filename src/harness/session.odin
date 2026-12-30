@@ -519,6 +519,27 @@ session_total :: proc(s: ^Session) -> Usage {
 	return total
 }
 
+// --- session workspace ------------------------------------------------------
+
+// WORKSPACE_DIR names the per-session working directory kept beside the
+// session file. Like the attachment store, the directory is keyed by the
+// session filename, so two sessions in one directory never share a workspace
+// and a session plus everything it produced stay together.
+WORKSPACE_DIR :: "workspaces"
+
+// session_workspace_dir returns the working directory that belongs to a session
+// file: <session dir>/workspaces/<session key>. Frontends seed it with per-turn
+// material (MiMail copies the email conversation and its attachments there) and
+// point Harness_Options.working_dir at it, so tools run inside the session's
+// own directory and the workspace travels with the session.
+session_workspace_dir :: proc(session_path: string) -> string {
+	key := attachment_session_key(session_path)
+	defer delete(key)
+	dir := os.dir(session_path)
+	if len(dir) == 0 do dir = "."
+	return join_path(dir, WORKSPACE_DIR, key)
+}
+
 // --- context sizing --------------------------------------------------------
 
 // A token estimate for text no measurement covers. The CLI uses four

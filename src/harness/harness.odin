@@ -70,16 +70,18 @@ event_destroy :: proc(ev: ^Event) {
 // their target separate from prompt text so a GUI action can pass an absolute
 // path (including spaces) without going through slash-command word splitting.
 Work_Item :: struct {
-	prompt:      string,
-	ctx:         string,
-	archive:     string,
-	attachments: []string,
+	prompt:           string,
+	ctx:              string,
+	archive:          string,
+	refresh_provider: string,
+	attachments:      []string,
 }
 
 work_item_destroy :: proc(w: ^Work_Item) {
 	delete(w.prompt)
 	delete(w.ctx)
 	delete(w.archive)
+	delete(w.refresh_provider)
 	for path in w.attachments do delete(path)
 	delete(w.attachments)
 	w^ = {}
@@ -102,9 +104,21 @@ Tool_Discovery :: enum {
 // must be thread-safe with respect to the caller's user_data.
 Tool_Provider :: proc(config: ^Config, user_data: rawptr) -> (tools: []Tool, warnings: string)
 
+// Turn_Prepare runs on the harness worker thread at the start of every prompt
+// turn (never for slash commands), after the runtime reload and the
+// model/prompt checks. Frontends use it to refresh per-turn state; MiMail seeds
+// the turn workspace from the email conversation here. config is the live
+// configuration for the turn and prompt/ctx are the queued prompt and its
+// per-turn context. A non-empty return aborts the turn with an error event.
+Turn_Prepare :: proc(config: ^Config, user_data: rawptr, prompt, ctx: string) -> string
+
 // Harness_Options customizes the shared agent loop for a frontend. The zero
 // value is exactly MiAgent's historical behavior.
 Harness_Options :: struct {
+	// Tool_Discovery selects the base catalog. With .Auto a configured
+	// tool_provider is merged into the discovered TGI/MCP tools (the provider
+	// wins on a name collision), so a frontend can keep the standard tools and
+	// add its own.
 	tool_discovery: Tool_Discovery,
 	tool_provider:  Tool_Provider,
 	tool_user_data: rawptr,
@@ -112,6 +126,13 @@ Harness_Options :: struct {
 	// and AGENTS.md. MiMail supplies its mail-specific agent prompt this way
 	// until prompt assembly is fully adapter-driven.
 	instructions:   string,
+	// working_dir, when non-empty, is the directory TGI tools run in and the
+	// sandbox's writable root. It defaults to the project directory. MiMail
+	// points it at the session workspace so tools work on the seeded email
+	// files instead of the mail data directory.
+	working_dir: string,
+	turn_prepare:      Turn_Prepare,
+	turn_prepare_data: rawptr,
 }
 
 Harness :: struct {
@@ -310,6 +331,12 @@ harness_init_project :: proc(h: ^Harness, project_dir: string) -> string {
 harness_init_project_session_options :: proc(h: ^Harness, project_dir, session_path: string, options: Harness_Options) -> string {
 	h.options = options
 	h.options.instructions = strings.clone(options.instructions)
+	h.options.working_dir = strings.clone(options.working_dir)
+	if len(h.options.working_dir) > 0 {
+		// Tools run in this directory, so it must exist before the first turn;
+		// a failure here surfaces when a tool cannot start.
+		_ = os.make_directory_all(h.options.working_dir)
+	}
 	h.config = config_load_for(project_dir)
 	apply_instructions_override(&h.config, h.options.instructions)
 	if len(session_path) > 0 {
@@ -320,22 +347,24 @@ harness_init_project_session_options :: proc(h: ^Harness, project_dir, session_p
 	h.work = make([dynamic]Work_Item, 0, 4)
 	h.events = make([dynamic]Event, 0, 64)
 
-	notes := h.config.setup_error
+	notes := ""
+	if len(h.config.setup_error) > 0 && len(h.config.registry_notes) > 0 {
+		notes = fmt.aprintf("%s\n%s", h.config.setup_error, h.config.registry_notes)
+	} else if len(h.config.setup_error) > 0 {
+		notes = strings.clone(h.config.setup_error)
+	} else if len(h.config.registry_notes) > 0 {
+		notes = strings.clone(h.config.registry_notes)
+	}
 	if err := session_load(&h.session); err != "" {
-		notes = join_notes(notes, err)
-	}
-
-	if len(h.config.model) == 0 {
-		notes = join_notes(notes, "OPENAI_MODEL is not set; the agent cannot run until it is configured")
-	}
-	if len(h.config.api_key) == 0 {
-		notes = join_notes(notes, "OPENAI_API_KEY is not set")
+		updated := join_notes(notes, err)
+		delete(notes)
+		notes = updated
 	}
 
 	// Tool discovery is intentionally deferred to the worker's first turn.
 	// It runs subprocesses and, for MCP, IPC; doing it here would block the
 	// GUI thread while a project/tab opens.
-	h.startup_notes = strings.clone(notes)
+	h.startup_notes = notes
 	refresh_context(h)
 
 	h.worker = thread.create_and_start_with_poly_data(h, worker_loop)
@@ -364,7 +393,17 @@ apply_instructions_override :: proc(c: ^Config, instructions: string) {
 h_discover_tools :: proc(h: ^Harness, c: ^Config, cancel: ^i32) -> (tools: []Tool, warnings: string) {
 	switch h.options.tool_discovery {
 	case .Auto:
-		return discover_tools(c, cancel)
+		discovered, discovered_warnings := discover_tools(c, cancel)
+		if h.options.tool_provider == nil do return discovered, discovered_warnings
+		provided, provider_warnings := h.options.tool_provider(c, h.options.tool_user_data)
+		merged_warnings := discovered_warnings
+		if len(provider_warnings) > 0 {
+			merged := join_notes(discovered_warnings, provider_warnings)
+			delete(discovered_warnings)
+			delete(provider_warnings)
+			merged_warnings = merged
+		}
+		return merge_provider_tools(discovered, provided), merged_warnings
 	case .Disabled:
 		return internal_tools(), ""
 	case .Provided:
@@ -375,6 +414,32 @@ h_discover_tools :: proc(h: ^Harness, c: ^Config, cancel: ^i32) -> (tools: []Too
 		return merge_internal_tools(provided), provider_warnings
 	}
 	return internal_tools(), ""
+}
+
+// merge_provider_tools merges a frontend provider's catalog into the
+// discovered one. Provider tools come first and win on a name collision. It
+// takes ownership of both slices.
+merge_provider_tools :: proc(discovered, provided: []Tool) -> []Tool {
+	out := make([dynamic]Tool, 0, len(discovered) + len(provided))
+	for t in provided do append(&out, t)
+	for t in discovered {
+		duplicate := false
+		for existing in out {
+			if existing.name == t.name {
+				duplicate = true
+				break
+			}
+		}
+		if duplicate {
+			discard := t
+			tool_destroy(&discard)
+			continue
+		}
+		append(&out, t)
+	}
+	delete(discovered)
+	delete(provided)
+	return out[:]
 }
 
 // merge_internal_tools appends recall_attachment / recall_output to a provided
@@ -427,9 +492,12 @@ h_reload_runtime :: proc(h: ^Harness, reload_tools: bool) {
 	sync.mutex_lock(&h.runtime_mutex)
 	project_dir := strings.clone(h.config.project_dir)
 	active_session_path := strings.clone(h.session.path)
+	had_selection := h.config.has_selection
+	sel := selection_clone(h.config.selection)
 	sync.mutex_unlock(&h.runtime_mutex)
 	defer delete(project_dir)
 	defer delete(active_session_path)
+	defer selection_destroy(&sel)
 
 	new_config := config_load_for(project_dir)
 	apply_instructions_override(&new_config, h.options.instructions)
@@ -438,22 +506,38 @@ h_reload_runtime :: proc(h: ^Harness, reload_tools: bool) {
 		new_config.session_path = strings.clone(active_session_path)
 	}
 
+	reload_sel_error := ""
+	if had_selection && len(sel.provider) > 0 && len(sel.model) > 0 {
+		if serr := config_apply_selection(&new_config, sel); serr != "" {
+			reload_sel_error = serr
+		}
+	}
+	if len(reload_sel_error) > 0 && !reload_tools {
+		delete(reload_sel_error)
+		reload_sel_error = ""
+	}
+
 	new_tools: []Tool
 	notes := ""
 	notes_changed := false
 	if reload_tools {
 		tools, warnings := h_discover_tools(h, &new_config, &h.cancel)
 		new_tools = tools
-		notes = strings.clone(new_config.setup_error)
-		if len(new_config.model) == 0 {
-			updated := join_notes(notes, "OPENAI_MODEL is not set; the agent cannot run until it is configured")
-			delete(notes)
-			notes = updated
+		// Copy the config's notes: new_config is moved into h.config below, so
+		// `notes` must not alias its fields.
+		if len(new_config.setup_error) > 0 && len(new_config.registry_notes) > 0 {
+			notes = fmt.aprintf("%s\n%s", new_config.setup_error, new_config.registry_notes)
+		} else if len(new_config.setup_error) > 0 {
+			notes = strings.clone(new_config.setup_error)
+		} else if len(new_config.registry_notes) > 0 {
+			notes = strings.clone(new_config.registry_notes)
 		}
-		if len(new_config.api_key) == 0 {
-			updated := join_notes(notes, "OPENAI_API_KEY is not set")
+		if len(reload_sel_error) > 0 {
+			updated := join_notes(notes, reload_sel_error)
 			delete(notes)
 			notes = updated
+			delete(reload_sel_error)
+			reload_sel_error = ""
 		}
 		if len(warnings) > 0 {
 			updated := join_notes(notes, warnings)
@@ -519,6 +603,7 @@ harness_destroy :: proc(h: ^Harness) {
 	delete(h.turn_context)
 	sync.mutex_unlock(&h.turn_input_mutex)
 	delete(h.options.instructions)
+	delete(h.options.working_dir)
 	h.options = {}
 	turn_info_destroy(&h.turn)
 }
@@ -644,7 +729,11 @@ worker_loop :: proc(h: ^Harness) {
 		sync.atomic_store(&h.cancel, 0)
 		sync.mutex_unlock(&h.work_mutex)
 
-		if len(item.archive) > 0 {
+		if len(item.refresh_provider) > 0 {
+			if err := harness_refresh_models_sync(h, item.refresh_provider); err != "" {
+				h_emit_note(h, fmt.aprintf("model refresh failed: %s", err))
+			}
+		} else if len(item.archive) > 0 {
 			h_run_archive_load(h, item.archive)
 		} else {
 			h_run_prompt(h, item.prompt, item.attachments, item.ctx)
@@ -719,6 +808,165 @@ harness_reasoning_effort :: proc(h: ^Harness) -> string {
 	sync.mutex_lock(&h.runtime_mutex)
 	defer sync.mutex_unlock(&h.runtime_mutex)
 	return strings.clone(h.config.reasoning_effort)
+}
+
+harness_provider_id :: proc(h: ^Harness) -> string {
+	sync.mutex_lock(&h.runtime_mutex)
+	defer sync.mutex_unlock(&h.runtime_mutex)
+	return strings.clone(h.config.provider_id)
+}
+
+harness_selection :: proc(h: ^Harness) -> Selection {
+	sync.mutex_lock(&h.runtime_mutex)
+	defer sync.mutex_unlock(&h.runtime_mutex)
+	if !h.config.has_selection do return {}
+	return selection_make(h.config.selection.provider, h.config.selection.model, h.config.reasoning_effort)
+}
+
+// harness_set_selection validates sel against the loaded registry and applies
+// it to the harness. Persistence is owned by the frontend; the harness never
+// writes config or session files.
+harness_set_selection :: proc(h: ^Harness, sel: Selection) -> string {
+	sync.mutex_lock(&h.runtime_mutex)
+	err := config_apply_selection(&h.config, sel)
+	sync.mutex_unlock(&h.runtime_mutex)
+	if err != "" do return err
+	refresh_context(h)
+	return ""
+}
+
+// harness_apply_model_ref resolves "provider/model" (or a bare id), applies the
+// optional effort, and selects it. Used by the CLI and one-shot frontends.
+harness_apply_model_ref :: proc(h: ^Harness, ref, effort: string) -> string {
+	sync.mutex_lock(&h.runtime_mutex)
+	sel, rerr := resolve_model_ref(h.config.providers, ref)
+	if rerr != "" {
+		sync.mutex_unlock(&h.runtime_mutex)
+		return rerr
+	}
+	delete(sel.effort)
+	sel.effort = strings.clone(strings.trim_space(effort))
+	err := config_apply_selection(&h.config, sel)
+	selection_destroy(&sel)
+	sync.mutex_unlock(&h.runtime_mutex)
+	if err != "" do return err
+	refresh_context(h)
+	return ""
+}
+
+// harness_single_model_ref returns "provider/model" when exactly one enabled
+// model is configured. The CLI uses it as a convenience fallback.
+harness_single_model_ref :: proc(h: ^Harness) -> string {
+	sync.mutex_lock(&h.runtime_mutex)
+	defer sync.mutex_unlock(&h.runtime_mutex)
+	found_provider := ""
+	found_model := ""
+	count := 0
+	for &p in h.config.providers {
+		if !p.enabled do continue
+		for &m in p.catalog {
+			if !m.enabled do continue
+			count += 1
+			found_provider = p.id
+			found_model = m.id
+		}
+	}
+	if count != 1 do return ""
+	return fmt.aprintf("%s/%s", found_provider, found_model)
+}
+
+harness_efforts_for :: proc(h: ^Harness, provider_id, model_id: string) -> (efforts: []string, known: bool, err: string) {
+	sync.mutex_lock(&h.runtime_mutex)
+	defer sync.mutex_unlock(&h.runtime_mutex)
+	pi := find_provider_index(h.config.providers, provider_id)
+	if pi < 0 do return nil, false, fmt.aprintf("unknown provider %q", provider_id)
+	p := &h.config.providers[pi]
+	mi := find_model_index(p.catalog, model_id)
+	if mi < 0 do return nil, false, fmt.aprintf("unknown model %q on provider %s", model_id, provider_id)
+	m := p.catalog[mi]
+	out := make([]string, len(m.efforts))
+	for e, i in m.efforts do out[i] = strings.clone(e)
+	return out, m.efforts_known, ""
+}
+
+Provider_Choice :: struct {
+	id:          string,
+	label:       string,
+	adapter:     Adapter_Id,
+	auto_models: bool,
+	model_count: int,
+}
+
+Model_Choice :: struct {
+	provider_id:    string,
+	provider_label: string,
+	model_id:       string,
+	model_label:    string,
+	context_max:    int,
+	efforts:        []string,
+	efforts_known:  bool,
+	selected:       bool,
+}
+
+Model_Catalog :: struct {
+	providers: []Provider_Choice,
+	models:    []Model_Choice,
+}
+
+model_catalog_destroy :: proc(c: ^Model_Catalog) {
+	for p in c.providers {
+		delete(p.id)
+		delete(p.label)
+	}
+	delete(c.providers)
+	for m in c.models {
+		delete(m.provider_id)
+		delete(m.provider_label)
+		delete(m.model_id)
+		delete(m.model_label)
+		for e in m.efforts do delete(e)
+		delete(m.efforts)
+	}
+	delete(c.models)
+	c^ = {}
+}
+
+harness_model_catalog :: proc(h: ^Harness) -> Model_Catalog {
+	sync.mutex_lock(&h.runtime_mutex)
+	defer sync.mutex_unlock(&h.runtime_mutex)
+	out := Model_Catalog{}
+	providers := make([dynamic]Provider_Choice, 0, len(h.config.providers))
+	models := make([dynamic]Model_Choice, 0, 8)
+	for &p in h.config.providers {
+		if !p.enabled do continue
+		count := 0
+		for &m in p.catalog do if m.enabled do count += 1
+		append(&providers, Provider_Choice{
+			id = strings.clone(p.id),
+			label = strings.clone(p.label),
+			adapter = p.adapter,
+			auto_models = p.auto_models,
+			model_count = count,
+		})
+		for &m in p.catalog {
+			if !m.enabled do continue
+			eff := make([]string, len(m.efforts))
+			for e, i in m.efforts do eff[i] = strings.clone(e)
+			append(&models, Model_Choice{
+				provider_id = strings.clone(p.id),
+				provider_label = strings.clone(p.label),
+				model_id = strings.clone(m.id),
+				model_label = strings.clone(m.label),
+				context_max = m.context_max,
+				efforts = eff,
+				efforts_known = m.efforts_known,
+				selected = h.config.has_selection && h.config.provider_id == p.id && h.config.model == m.id,
+			})
+		}
+	}
+	out.providers = providers[:]
+	out.models = models[:]
+	return out
 }
 
 harness_context_limit :: proc(h: ^Harness) -> int {
@@ -900,8 +1148,8 @@ h_run_prompt :: proc(h: ^Harness, prompt: string, files: []string = nil, ctx: st
 		return
 	}
 
-	if len(h.config.model) == 0 {
-		h_emit_error(h, "model not configured: set OPENAI_MODEL")
+	if len(h.config.model) == 0 || !h.config.has_selection {
+		h_emit_error(h, "no model selected: choose a provider and model")
 		h_emit(h, Event{kind = .Action_End})
 		return
 	}
@@ -910,16 +1158,13 @@ h_run_prompt :: proc(h: ^Harness, prompt: string, files: []string = nil, ctx: st
 		h_emit(h, Event{kind = .Action_End})
 		return
 	}
-	if len(h.config.api_key) == 0 {
-		// Some local endpoints accept no key; the request will decide. Only
-		// warn when the URL looks like a hosted provider.
-		if strings.contains(h.config.base_url, "api.openai.com") || strings.contains(h.config.base_url, "deepseek.com") {
-			h_emit_error(h, "OPENAI_API_KEY is not set")
+	if h.options.turn_prepare != nil {
+		if perr := h.options.turn_prepare(&h.config, h.options.turn_prepare_data, prompt, ctx); perr != "" {
+			h_emit_error(h, perr)
 			h_emit(h, Event{kind = .Action_End})
 			return
 		}
 	}
-
 	// Context headroom: refuse before a request that can barely fit.
 	if h.config.context_headroom > 0 && h.config.context_limit > 0 {
 		sync.mutex_lock(&h.state_mutex)
@@ -1357,6 +1602,9 @@ run_model_turn :: proc(h: ^Harness, conversation_input: []json.Value, tools: []j
 		attempt_usage := accum.usage
 		attempt_got_usage := accum.got_usage
 		attempt_progress := accum.progress
+		attempt_status := accum.http_status
+		attempt_retry_after := strings.clone(accum.retry_after)
+		defer delete(attempt_retry_after)
 		turn_info_usage(h, attempt_usage, attempt_got_usage)
 		turn_accum_destroy(&accum)
 		if len(extra) > 0 do delete(extra)
@@ -1428,7 +1676,11 @@ run_model_turn :: proc(h: ^Harness, conversation_input: []json.Value, tools: []j
 			continue
 		}
 
-		if retries >= MAX_MODEL_RETRIES {
+		// A rejected request (bad model, malformed body, auth failure) fails
+		// identically on every resend, so report it now rather than spending
+		// the retry budget on it.
+		retry_class := retry_class_for_status(attempt_status)
+		if retry_class == .Fatal || retries >= MAX_MODEL_RETRIES {
 			if continuing do emit_continuation_display(h, strings.to_string(carry), answer)
 			delete(answer)
 			delete(attempt_text)
@@ -1436,11 +1688,41 @@ run_model_turn :: proc(h: ^Harness, conversation_input: []json.Value, tools: []j
 			h_emit_reasoning_end(h)
 			return attempt_items, attempt_usage, attempt_got_usage, false, aerr
 		}
-		retries += 1
+
+		// A provider that names a wait far beyond the backoff cap is telling us
+		// the quota is spent, not that a retry will land. Report when the
+		// window reopens instead of burning five attempts against a wall.
+		if wait, far := retry_after_is_far(attempt_retry_after); far {
+			if continuing do emit_continuation_display(h, strings.to_string(carry), answer)
+			delete(answer)
+			delete(attempt_text)
+			h_emit_assistant_end(h)
+			h_emit_reasoning_end(h)
+			return attempt_items, attempt_usage, attempt_got_usage, false,
+				fmt.aprintf("%s (provider asked to retry in %s)", aerr, retry_after_text(wait))
+		}
+
+		// Wait out the window the provider named, or a jittered exponential
+		// backoff when it named none. Nothing was streamed to the live
+		// transcript on this path (any delta would have set attempt_progress),
+		// so the failed attempt is simply dropped before the wait.
+		delay := retry_delay(attempt_retry_after, retries + 1)
+		note := fmt.aprintf("%s; retrying in %s (attempt %d/%d)",
+			retry_class == .Rate_Limit ? "rate limited" : "request failed",
+			retry_delay_text(delay), retries + 1, MAX_MODEL_RETRIES)
+		h_emit_note(h, note)
+		delete(note)
+
 		delete(answer)
 		delete(attempt_text)
 		for &it in attempt_items do item_destroy(&it)
 		delete(attempt_items)
+
+		// Stop must not be stuck behind a 30-second sleep.
+		if !sleep_interruptible(h, delay) {
+			return []StoredItem{}, attempt_usage, attempt_got_usage, false, "interrupted"
+		}
+		retries += 1
 	}
 }
 
@@ -1457,7 +1739,7 @@ h_run_command :: proc(h: ^Harness, prompt: string) {
 		h_emit_note(h, "Enter your prompt below. Slash commands:\n" +
 			"  /help      list commands\n" +
 			"  /context   context size for this session\n" +
-			"  /models    list models (not wired up in the desktop app yet)\n" +
+			"  /models    list configured providers/models (/models refresh reloads discovery)\n" +
 			"  /desc      describe the work done in this session\n" +
 			"  /compact   summarize older conversation and archive the session\n" +
 			"  /shake     drop all attachments and tool outputs over 64 KB\n" +
@@ -1472,12 +1754,25 @@ h_run_command :: proc(h: ^Harness, prompt: string) {
 			h_emit_note(h, fmt.aprintf("context: %d / %d tokens (%.1f%%%s)", used, h.config.context_limit,
 				100 * f32(used) / f32(h.config.context_limit), note))
 		} else {
-			h_emit_note(h, fmt.aprintf("context: %d tokens%s (maximum unknown; set MIAGENT_CONTEXT_LIMIT)", used, note))
+			h_emit_note(h, fmt.aprintf("context: %d tokens%s (maximum unknown for this model)", used, note))
 		}
 	case "models":
-		if len(args) > 0 {
-			h_emit_error(h, "takes no arguments")
+		if len(args) > 1 || (len(args) == 1 && args[0] != "refresh") {
+			h_emit_error(h, "usage: /models [refresh]")
 			return
+		}
+		if len(args) == 1 {
+			ids := make([dynamic]string, 0, 4)
+			for p in h.config.providers {
+				if p.auto_models do append(&ids, strings.clone(p.id))
+			}
+			defer {
+				for id in ids do delete(id)
+				delete(ids)
+			}
+			for id in ids {
+				if err := harness_refresh_models_sync(h, id); err != "" do h_emit_error(h, err)
+			}
 		}
 		if err := cmd_models(h); err != "" do h_emit_error(h, err)
 	case "new", "close":
