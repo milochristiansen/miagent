@@ -331,6 +331,7 @@ CREATE TABLE IF NOT EXISTS meta (
   key   TEXT PRIMARY KEY,
   value TEXT NOT NULL
 );
+PRAGMA user_version = 8;
 `
 
 // V8 drops columns that were never read or written: they only cost storage

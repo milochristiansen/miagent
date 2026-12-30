@@ -484,6 +484,12 @@ test_open_drops_dead_columns_once :: proc(t: ^testing.T) {
 	if !testing.expectf(t, len(err) == 0, "reopen: %s", err) do return
 	defer store_close(&st)
 
+	version_stmt, version_err := stmt_prepare(st.db, `PRAGMA user_version`)
+	testing.expect_value(t, version_err, "")
+	defer stmt_finalize(&version_stmt)
+	testing.expect_value(t, stmt_step(version_stmt), SQLITE_ROW)
+	testing.expect_value(t, stmt_column_i64(version_stmt, 0), i64(SCHEMA_VERSION))
+
 	exists, cerr := column_exists(&st, "accounts", "last_sync_at")
 	testing.expect_value(t, cerr, "")
 	testing.expect(t, !exists)
