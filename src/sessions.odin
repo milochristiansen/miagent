@@ -36,6 +36,12 @@ Conversation_Tab :: struct {
 	details_open: bool,
 	details:      Details_State,
 
+	// Remembered model selection for this tab (frontend state; persisted in
+	// gui.json and the gui-sessions.json sidecar, never in models.json).
+	selection_provider: string,
+	selection_model:    string,
+	selection_effort:   string,
+
 	// A close button queues `/close` on the harness. `closing` keeps the button
 	// disabled while the archive runs; `close_requested` is set once the
 	// harness reports success and the app can safely remove the tab.
@@ -81,6 +87,9 @@ conversation_tab_destroy :: proc(t: ^Conversation_Tab) {
 	delete(t.attachments)
 	delete(t.session_path)
 	delete(t.name)
+	delete(t.selection_provider)
+	delete(t.selection_model)
+	delete(t.selection_effort)
 	t^ = {}
 }
 
@@ -138,15 +147,57 @@ project_session_names_load :: proc(p: ^Project) -> (Gui_Session_Names, string) {
 project_session_names_save :: proc(p: ^Project) -> string {
 	dir := project_state_dir(p)
 	defer delete(dir)
-	names := Gui_Session_Names{
-		version = SESSION_NAMES_VER,
-		sessions = make([]Gui_Session_Name, len(p.tabs)),
-	}
+	existing, existing_err := project_session_names_load(p)
+	defer gui_session_names_destroy(&existing)
+	if len(existing_err) > 0 do delete(existing_err)
+
+	names := Gui_Session_Names{version = SESSION_NAMES_VER}
 	defer gui_session_names_destroy(&names)
-	for t, i in p.tabs {
-		names.sessions[i].file = session_file_key(p, t.session_path)
-		names.sessions[i].name = strings.clone(t.name)
+	seen := make(map[string]bool, len(p.tabs) + 4)
+	// Keys borrow the entry strings owned by names.sessions; the map backing
+	// store is all that is freed here.
+	defer delete(seen)
+
+	saved := make([dynamic]Gui_Session_Name, 0, len(p.tabs))
+	for t in p.tabs {
+		// A tab whose runtime never resolved a session path has nothing to
+		// record; writing it would produce a keyless sidecar entry.
+		if len(strings.trim_space(t.session_path)) == 0 do continue
+		key := session_file_key(p, t.session_path)
+		seen[key] = true
+		entry := Gui_Session_Name{file = key, name = strings.clone(t.name)}
+		if len(t.selection_provider) > 0 && len(t.selection_model) > 0 {
+			entry.provider = strings.clone(t.selection_provider)
+			entry.model = strings.clone(t.selection_model)
+			entry.effort = strings.clone(t.selection_effort)
+		} else if sel, found := shared_sessions.selection_lookup(&existing, key); found {
+			// Preserve a session selection even before the tab has resolved it.
+			entry.provider = sel.provider
+			entry.model = sel.model
+			entry.effort = sel.effort
+		}
+		append(&saved, entry)
 	}
+
+	// Carry over selection-only records (empty name) for sessions that are not
+	// open as tabs, so reopening a conversation restores its model without
+	// resurrecting closed tabs.
+	for &s in existing.sessions {
+		if len(s.provider) == 0 || len(s.model) == 0 do continue
+		if s.file in seen do continue
+		carried := shared_sessions.path_from_key(dir, s.file)
+		exists := os.exists(carried)
+		delete(carried)
+		if !exists do continue
+		append(&saved, Gui_Session_Name{
+			file = strings.clone(s.file),
+			name = strings.clone(s.name),
+			provider = strings.clone(s.provider),
+			model = strings.clone(s.model),
+			effort = strings.clone(s.effort),
+		})
+	}
+	names.sessions = saved[:]
 	return shared_sessions.names_save(dir, &names)
 }
 
@@ -224,7 +275,7 @@ project_next_session_path :: proc(p: ^Project) -> string {
 
 // --- tab lifecycle ---------------------------------------------------------
 
-tab_ensure_runtime :: proc(p: ^Project, t: ^Conversation_Tab) {
+tab_ensure_runtime :: proc(app: ^App, p: ^Project, t: ^Conversation_Tab) {
 	if t.harness_ready do return
 
 	if !os.exists(p.path) {
@@ -270,6 +321,7 @@ tab_ensure_runtime :: proc(p: ^Project, t: ^Conversation_Tab) {
 		return
 	}
 	t.harness_ready = true
+	apply_tab_selection(app, p, t)
 
 	sp := harness.harness_session_path(&t.harness)
 	delete(t.session_path)
@@ -296,7 +348,124 @@ session_names_find :: proc(names: ^Gui_Session_Names, key: string) -> string {
 	return shared_sessions.find(names, key)
 }
 
-project_init_tabs :: proc(p: ^Project) {
+Session_Selection :: shared_sessions.Session_Selection
+session_selection_destroy :: shared_sessions.selection_destroy
+
+project_session_selection_get :: proc(p: ^Project, path: string) -> (sel: Session_Selection, found: bool) {
+	names, err := project_session_names_load(p)
+	if len(err) > 0 {
+		delete(err)
+		return {}, false
+	}
+	defer gui_session_names_destroy(&names)
+	key := session_file_key(p, path)
+	defer delete(key)
+	return shared_sessions.selection_lookup(&names, key)
+}
+
+project_session_selection_set :: proc(p: ^Project, path, provider, model, effort: string) -> string {
+	names, err := project_session_names_load(p)
+	if len(err) > 0 do return err
+	defer gui_session_names_destroy(&names)
+	state := project_state_dir(p)
+	defer delete(state)
+	shared_sessions.selection_set(&names, state, path, provider, model, effort)
+	return shared_sessions.names_save(state, &names)
+}
+
+// apply_tab_selection resolves the tab's model selection: the session sidecar
+// override first, then the project's gui.json entry, then the app default.
+apply_tab_selection :: proc(app: ^App, p: ^Project, t: ^Conversation_Tab) {
+	record_tab_selection :: proc(t: ^Conversation_Tab) {
+		eff := harness.harness_selection(&t.harness)
+		defer {
+			delete(eff.provider)
+			delete(eff.model)
+			delete(eff.effort)
+		}
+		if len(eff.provider) == 0 || len(eff.model) == 0 do return
+		delete(t.selection_provider)
+		delete(t.selection_model)
+		delete(t.selection_effort)
+		t.selection_provider = strings.clone(eff.provider)
+		t.selection_model = strings.clone(eff.model)
+		t.selection_effort = strings.clone(eff.effort)
+	}
+
+	// 1. Per-session sidecar override.
+	sidecar, sfound := project_session_selection_get(p, t.session_path)
+	if sfound {
+		sel := harness.Selection{provider = sidecar.provider, model = sidecar.model, effort = sidecar.effort}
+		err := harness.harness_set_selection(&t.harness, sel)
+		session_selection_destroy(&sidecar)
+		if err == "" {
+			record_tab_selection(t)
+			return
+		}
+		view_add_note(&t.view, err)
+		delete(err)
+	}
+
+	// 2. Frontend default: project entry, then app-wide default.
+	if app == nil || app.gui == nil do return
+	gs, gfound := gui_selection_project(app.gui, p.path)
+	if !gfound do gs, gfound = gui_selection_default(app.gui)
+	if !gfound do return
+	sel := harness.Selection{provider = gs.provider, model = gs.model, effort = gs.effort}
+	err := harness.harness_set_selection(&t.harness, sel)
+	delete(gs.provider)
+	delete(gs.model)
+	delete(gs.effort)
+	if err != "" {
+		view_add_note(&t.view, err)
+		delete(err)
+		return
+	}
+	record_tab_selection(t)
+}
+
+// app_tab_set_selection applies a user's pill choice: the harness updates in
+// memory, MiAgent remembers it in gui.json, and the open session's sidecar
+// entry records the per-conversation choice.
+app_tab_set_selection :: proc(app: ^App, p: ^Project, t: ^Conversation_Tab, provider, model, effort: string) -> string {
+	sel := harness.Selection{
+		provider = strings.clone(provider),
+		model = strings.clone(model),
+		effort = strings.clone(effort),
+	}
+	defer {
+		delete(sel.provider)
+		delete(sel.model)
+		delete(sel.effort)
+	}
+	if err := harness.harness_set_selection(&t.harness, sel); err != "" do return err
+	eff := harness.harness_selection(&t.harness)
+	defer {
+		delete(eff.provider)
+		delete(eff.model)
+		delete(eff.effort)
+	}
+	if len(eff.provider) == 0 || len(eff.model) == 0 do return "no model selected"
+	delete(t.selection_provider)
+	delete(t.selection_model)
+	delete(t.selection_effort)
+	t.selection_provider = strings.clone(eff.provider)
+	t.selection_model = strings.clone(eff.model)
+	t.selection_effort = strings.clone(eff.effort)
+	delete(t.view.model)
+	t.view.model = strings.clone(eff.model)
+	ctx := harness.harness_context(&t.harness)
+	t.view.context_limit = ctx.limit
+	t.details.dirty = true
+	if app.gui != nil {
+		gui_selection_set(app.gui, p.path, eff.provider, eff.model, eff.effort)
+		if serr := gui_config_save(app.gui); serr != "" do return serr
+	}
+	if serr := project_session_selection_set(p, t.session_path, eff.provider, eff.model, eff.effort); serr != "" do return serr
+	return ""
+}
+
+project_init_tabs :: proc(app: ^App, p: ^Project) {
 	if p.tabs_initialized do return
 	p.tabs_initialized = true
 	p.active_tab = -1
@@ -310,7 +479,7 @@ project_init_tabs :: proc(p: ^Project) {
 		t.default = true
 		append(&p.tabs, t)
 		p.active_tab = 0
-		tab_ensure_runtime(p, t)
+		tab_ensure_runtime(app, p, t)
 		return
 	}
 
@@ -319,7 +488,7 @@ project_init_tabs :: proc(p: ^Project) {
 	default_tab.default = true
 	append(&p.tabs, default_tab)
 	p.active_tab = 0
-	tab_ensure_runtime(p, default_tab)
+	tab_ensure_runtime(app, p, default_tab)
 
 	names, name_err := project_session_names_load(p)
 	defer gui_session_names_destroy(&names)
@@ -348,6 +517,10 @@ project_init_tabs :: proc(p: ^Project) {
 	}
 
 	for &s in names.sessions {
+		// Selection-only records (empty name) belong to closed sessions; do not
+		// resurrect them as tabs.
+		if len(strings.trim_space(s.name)) == 0 do continue
+		if len(strings.trim_space(s.file)) == 0 do continue
 		path := session_path_from_key(p, s.file)
 		if path == default_tab.session_path || os.exists(path) {
 			if !add_path(&paths, path) do delete(path)
@@ -388,8 +561,8 @@ project_init_tabs :: proc(p: ^Project) {
 
 // app_project_ensure_runtime is retained as the project-activation entry point.
 app_project_ensure_runtime :: proc(app: ^App, p: ^Project) {
-	project_init_tabs(p)
-	if t := project_active_tab(p); t != nil do tab_ensure_runtime(p, t)
+	project_init_tabs(app, p)
+	if t := project_active_tab(p); t != nil do tab_ensure_runtime(app, p, t)
 }
 
 app_select_tab :: proc(app: ^App, p: ^Project, index: int) {
@@ -403,7 +576,7 @@ app_select_tab :: proc(app: ^App, p: ^Project, index: int) {
 	app.preview_active = false
 	app.selected_session = -1
 	t := p.tabs[index]
-	tab_ensure_runtime(p, t)
+	tab_ensure_runtime(app, p, t)
 	if changed {
 		t.view.follow = true
 		t.view.scroll_pending = 4
@@ -415,7 +588,7 @@ app_select_tab :: proc(app: ^App, p: ^Project, index: int) {
 }
 
 app_add_session_tab :: proc(app: ^App, p: ^Project) -> int {
-	project_init_tabs(p)
+	project_init_tabs(app, p)
 	if p.session_name_editing do app_session_name_commit(p)
 	if !os.exists(p.path) {
 		if t := project_active_tab(p); t != nil {
@@ -447,7 +620,7 @@ app_add_session_tab :: proc(app: ^App, p: ^Project) -> int {
 	p.session_name_input[0] = 0
 	app.preview_active = false
 	app.selected_session = -1
-	tab_ensure_runtime(p, t)
+	tab_ensure_runtime(app, p, t)
 
 	if err := project_session_names_save(p); len(err) > 0 {
 		view_add_note(&t.view, err)
@@ -498,7 +671,7 @@ project_close_tab :: proc(app: ^App, p: ^Project, index: int) {
 		// Only the selected project owns the global focus/preview state.
 		if p == app_active_project(app) && !app.preview_active {
 			next := p.tabs[p.active_tab]
-			tab_ensure_runtime(p, next)
+			tab_ensure_runtime(app, p, next)
 			next.view.follow = true
 			next.view.scroll_pending = 4
 			next.composer_refocus = true
@@ -660,7 +833,7 @@ draw_session_tabs :: proc(app: ^App, p: ^Project, r: Rect) {
 // both frontends. MiAgent also keeps its tab strip for fast switching.
 draw_session_picker_overlay :: proc(app: ^App, p: ^Project, r: Rect) {
 	if !app.session_picker_open || p == nil do return
-	project_init_tabs(p)
+	project_init_tabs(app, p)
 	items := make([]ui.Session_Picker_Item, len(p.tabs))
 	defer delete(items)
 	for t, i in p.tabs {

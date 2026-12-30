@@ -325,4 +325,11 @@ Prompt_Input_Options :: ui.Prompt_Input_Options
 prompt_input :: ui.prompt_input
 Prompt_Composer_Options :: ui.Prompt_Composer_Options
 Prompt_Composer_Result :: ui.Prompt_Composer_Result
+Prompt_Pill :: ui.Prompt_Pill
 prompt_composer :: ui.prompt_composer
+Pill_Menu_Kind :: ui.Pill_Menu_Kind
+Pill_Menu_State :: ui.Pill_Menu_State
+Pill_Menu_Item :: ui.Pill_Menu_Item
+Pill_Menu_Options :: ui.Pill_Menu_Options
+Pill_Menu_Result :: ui.Pill_Menu_Result
+pill_menu :: ui.pill_menu

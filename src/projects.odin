@@ -381,12 +381,29 @@ app_active_title :: proc(app: ^App) -> string {
 }
 
 app_sync_gui_config :: proc(app: ^App, gui: ^Gui_Config) {
-	for &p in gui.projects do delete(p.path)
-	delete(gui.projects)
-	gui.projects = make([]Gui_Project, len(app.projects))
+	old := gui.projects
+	out := make([]Gui_Project, len(app.projects))
 	for p, i in app.projects {
-		gui.projects[i] = Gui_Project{path = strings.clone(p.path)}
+		entry := Gui_Project{path = strings.clone(p.path)}
+		// Preserve the project's remembered model selection across the sync.
+		for op in old {
+			if op.path == p.path {
+				entry.provider = strings.clone(op.provider)
+				entry.model = strings.clone(op.model)
+				entry.effort = strings.clone(op.effort)
+				break
+			}
+		}
+		out[i] = entry
 	}
+	for &op in old {
+		delete(op.path)
+		delete(op.provider)
+		delete(op.model)
+		delete(op.effort)
+	}
+	delete(old)
+	gui.projects = out
 	gui.version = GUI_CONFIG_VERSION
 	gui.drawer_width = app.drawer_width > 0 ? int(app.drawer_width + 0.5) : 0
 }

@@ -5,6 +5,7 @@ package main
 import "core:encoding/json"
 import "core:fmt"
 import "core:math"
+import "core:os"
 import "core:strings"
 import "harness"
 
@@ -499,6 +500,10 @@ draw_conversation :: proc(app: ^App) {
 	refocus := tab.composer_refocus
 	tab.composer_refocus = false
 	running := active_harness != nil && harness.harness_is_busy(active_harness)
+	pills: []Prompt_Pill
+	if live && tab != nil && tab.harness_ready {
+		pills = model_pills_for_tab(tab)
+	}
 	composer_result := prompt_composer(list, Prompt_Composer_Options{
 		id = "##composer",
 		buffer = &tab.composer[0],
@@ -513,9 +518,36 @@ draw_conversation :: proc(app: ^App) {
 		running = running,
 		show_attach = true,
 		attach_tooltip = app.attachment_picker.running ? "Choosing files..." : "Attach files",
+		pills = pills,
 	})
 	submitted := composer_result.submitted
 	active := composer_result.active
+
+	if composer_result.pill_clicked >= 0 && live && tab != nil && tab.harness_ready && app.model_menu_kind == .None {
+		kind := Pill_Menu_Kind.Provider
+		switch composer_result.pill_clicked {
+		case 0: kind = .Provider
+		case 1: kind = .Model
+		case 2: kind = .Effort
+		}
+		app.model_menu_kind = kind
+		app.model_menu_state = {}
+		app.model_menu_anchor = rect(composer.x + (composer_result.pill_clicked == 0 ? 52 : composer_result.pill_clicked == 1 ? 190 : 330),
+			composer.y + composer.h - 42, 118, 26)
+	}
+	// Dev aid: open one selector menu on launch for screenshots.
+	if !app.dev_menu_opened {
+		if menu := os.get_env("MIAGENT_MODEL_MENU", context.temp_allocator); len(menu) > 0 {
+			app.dev_menu_opened = true
+			switch menu {
+			case "provider": app.model_menu_kind = .Provider
+			case "effort": app.model_menu_kind = .Effort
+			case: app.model_menu_kind = .Model
+			}
+			app.model_menu_state = {}
+			app.model_menu_anchor = rect(composer.x + 52, composer.y + composer.h - 42, 118, 26)
+		}
+	}
 
 	submit :: proc(app: ^App) -> bool {
 		t := app_active_tab(app)
@@ -539,7 +571,7 @@ draw_conversation :: proc(app: ^App) {
 		// submit so the user can keep typing.
 		if !submit(app) do tab.composer_refocus = true
 	}
-	if !app.image_viewer.open && igIsKeyPressed_Bool(KEY_ESCAPE, false) && active_harness != nil && harness.harness_is_busy(active_harness) {
+	if !app.image_viewer.open && app.model_menu_kind == .None && igIsKeyPressed_Bool(KEY_ESCAPE, false) && active_harness != nil && harness.harness_is_busy(active_harness) {
 		harness.harness_cancel(active_harness)
 	}
 

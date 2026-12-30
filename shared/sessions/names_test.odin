@@ -41,3 +41,63 @@ test_names_roundtrip_and_keys :: proc(t: ^testing.T) {
 	testing.expect_value(t, rerr, nil)
 	testing.expect(t, strings.contains(string(data), `"name": "Project X"`))
 }
+
+@(test)
+test_session_selection_sidecar_round_trip :: proc(t: ^testing.T) {
+	root := "/tmp/miagent-session-selection-test"
+	os.remove_all(root)
+	defer os.remove_all(root)
+	if !testing.expect(t, os.make_directory_all(root) == nil) do return
+
+	names, err := names_load(root)
+	testing.expect_value(t, err, "")
+	defer names_destroy(&names)
+	path := fmt.tprintf("%s/session.jsonl", root)
+	testing.expect(t, selection_set(&names, root, path, "opencode-go", "glm-5.3", "high"))
+	upsert(&names, root, path, "GLM chat")
+	testing.expect_value(t, names_save(root, &names), "")
+
+	loaded, lerr := names_load(root)
+	defer names_destroy(&loaded)
+	testing.expect_value(t, lerr, "")
+	testing.expect_value(t, find(&loaded, "session.jsonl"), "GLM chat")
+	sel, found := selection_lookup(&loaded, "session.jsonl")
+	defer selection_destroy(&sel)
+	testing.expect(t, found)
+	testing.expect_value(t, sel.provider, "opencode-go")
+	testing.expect_value(t, sel.model, "glm-5.3")
+	testing.expect_value(t, sel.effort, "high")
+
+	// Clearing the name keeps the selection entry, while an explicit selection
+	// update on a nameless entry still creates one.
+	upsert(&loaded, root, path, "Renamed")
+	testing.expect_value(t, names_save(root, &loaded), "")
+	again, aerr := names_load(root)
+	defer names_destroy(&again)
+	testing.expect_value(t, aerr, "")
+	sel2, found2 := selection_lookup(&again, "session.jsonl")
+	defer selection_destroy(&sel2)
+	testing.expect(t, found2)
+	testing.expect_value(t, find(&again, "session.jsonl"), "Renamed")
+}
+
+// A sidecar entry with no file key cannot name a conversation; loading must
+// drop it rather than let an empty key resolve to a directory later.
+@(test)
+test_names_load_drops_keyless_entries :: proc(t: ^testing.T) {
+	root := "/tmp/miagent-session-keyless-test"
+	os.remove_all(root)
+	defer os.remove_all(root)
+	if !testing.expect(t, os.make_directory_all(root) == nil) do return
+	raw := `{"version": 2, "sessions": [
+		{"file": "session.jsonl", "name": "Real", "provider": "p", "model": "m"},
+		{"file": "", "name": "Ghost"}
+	]}`
+	if !testing.expect(t, os.write_entire_file_from_string(fmt.tprintf("%s/%s", root, SESSION_NAMES_FILE), raw) == nil) do return
+	names, err := names_load(root)
+	defer names_destroy(&names)
+	testing.expect_value(t, err, "")
+	if !testing.expect_value(t, len(names.sessions), 1) do return
+	testing.expect_value(t, names.sessions[0].file, "session.jsonl")
+	testing.expect_value(t, names.sessions[0].name, "Real")
+}

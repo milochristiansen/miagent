@@ -25,8 +25,19 @@ Gui_Window :: struct {
 	has_position: bool `json:"has_position"`,
 }
 
+// Gui_Selection is MiAgent's remembered provider/model choice. Selection never
+// lives in models.json; it is frontend UI config.
+Gui_Selection :: struct {
+	provider: string `json:"provider,omitempty"`,
+	model:    string `json:"model,omitempty"`,
+	effort:   string `json:"effort,omitempty"`,
+}
+
 Gui_Project :: struct {
-	path: string `json:"path"`,
+	path:     string `json:"path"`,
+	provider: string `json:"provider,omitempty"`,
+	model:    string `json:"model,omitempty"`,
+	effort:   string `json:"effort,omitempty"`,
 }
 
 Gui_Config :: struct {
@@ -39,6 +50,8 @@ Gui_Config :: struct {
 	// User-dragged shell-drawer width in pixels. Omitted/zero means the
 	// automatic default.
 	drawer_width: int         `json:"drawer_width,omitempty"`,
+	// Fallback model selection for projects without their own entry.
+	default_model: Gui_Selection `json:"default_model,omitempty"`,
 }
 
 gui_config_file_path :: proc() -> string {
@@ -58,9 +71,83 @@ gui_config_default :: proc() -> Gui_Config {
 }
 
 gui_config_destroy :: proc(c: ^Gui_Config) {
-	for &p in c.projects do delete(p.path)
+	for &p in c.projects {
+		delete(p.path)
+		delete(p.provider)
+		delete(p.model)
+		delete(p.effort)
+	}
 	delete(c.projects)
+	delete(c.default_model.provider)
+	delete(c.default_model.model)
+	delete(c.default_model.effort)
 	c^ = {}
+}
+
+// gui_selection_project returns the project's remembered selection, if any.
+gui_selection_project :: proc(c: ^Gui_Config, path: string) -> (sel: Gui_Selection, found: bool) {
+	for &p in c.projects {
+		if p.path == path && len(p.provider) > 0 && len(p.model) > 0 {
+			return Gui_Selection{
+				provider = strings.clone(p.provider),
+				model = strings.clone(p.model),
+				effort = strings.clone(p.effort),
+			}, true
+		}
+	}
+	return {}, false
+}
+
+// gui_selection_default returns the app-wide fallback selection.
+gui_selection_default :: proc(c: ^Gui_Config) -> (sel: Gui_Selection, found: bool) {
+	if len(c.default_model.provider) > 0 && len(c.default_model.model) > 0 {
+		return Gui_Selection{
+			provider = strings.clone(c.default_model.provider),
+			model = strings.clone(c.default_model.model),
+			effort = strings.clone(c.default_model.effort),
+		}, true
+	}
+	return {}, false
+}
+
+// gui_selection_set records the selection on the project entry and as the
+// app-wide default for new projects.
+gui_selection_set :: proc(c: ^Gui_Config, path, provider, model, effort: string) -> bool {
+	found := false
+	for &p in c.projects {
+		if p.path == path {
+			delete(p.provider)
+			delete(p.model)
+			delete(p.effort)
+			p.provider = strings.clone(provider)
+			p.model = strings.clone(model)
+			p.effort = strings.clone(effort)
+			found = true
+			break
+		}
+	}
+	if !found && len(path) > 0 {
+		out := make([]Gui_Project, len(c.projects) + 1)
+		copy(out[:len(c.projects)], c.projects)
+		out[len(c.projects)] = Gui_Project{
+			path = strings.clone(path),
+			provider = strings.clone(provider),
+			model = strings.clone(model),
+			effort = strings.clone(effort),
+		}
+		delete(c.projects)
+		c.projects = out
+		found = true
+	}
+	delete(c.default_model.provider)
+	delete(c.default_model.model)
+	delete(c.default_model.effort)
+	c.default_model = Gui_Selection{
+		provider = strings.clone(provider),
+		model = strings.clone(model),
+		effort = strings.clone(effort),
+	}
+	return found || len(path) > 0
 }
 
 gui_window_sanitize :: proc(w: ^Gui_Window) {
@@ -108,6 +195,9 @@ gui_config_sanitize :: proc(c: ^Gui_Config) {
 	for &p in c.projects {
 		if len(strings.trim_space(p.path)) == 0 {
 			delete(p.path)
+			delete(p.provider)
+			delete(p.model)
+			delete(p.effort)
 			continue
 		}
 		cleaned, cerr := filepath.clean(p.path, context.allocator)
@@ -124,6 +214,9 @@ gui_config_sanitize :: proc(c: ^Gui_Config) {
 		}
 		if duplicate {
 			delete(p.path)
+			delete(p.provider)
+			delete(p.model)
+			delete(p.effort)
 			continue
 		}
 		append(&out, p)

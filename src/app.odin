@@ -115,6 +115,16 @@ App :: struct {
 	// Shared session chooser overlay. The tab bar remains the fast path, but
 	// both apps use the same list component for explicit session selection.
 	session_picker_open: bool,
+
+	// MiAgent's persisted UI configuration (window, projects, default model
+	// selection). Owned by main; the app updates it when a pill changes.
+	gui: ^Gui_Config,
+
+	// Provider/model/effort selector menu state.
+	model_menu_kind:   Pill_Menu_Kind,
+	model_menu_anchor: Rect,
+	model_menu_state:  Pill_Menu_State,
+	dev_menu_opened:   bool,
 }
 
 app_init :: proc(app: ^App, f: Fonts, th: Theme, gui: ^Gui_Config, extra_note: string = "") {
@@ -124,6 +134,7 @@ app_init :: proc(app: ^App, f: Fonts, th: Theme, gui: ^Gui_Config, extra_note: s
 	app.selected_session = -1
 	app.project_remove_pending = -1
 	app.shell = strings.clone(default_shell(), context.allocator)
+	app.gui = gui
 	app.mute_audio = gui.mute_audio
 	if gui.drawer_width > 0 do app.drawer_width = f32(gui.drawer_width)
 	audio_alert_init()
@@ -732,6 +743,7 @@ app_frame :: proc(app: ^App) -> bool {
 	draw_rail(app)
 	draw_drawers(app)
 	draw_image_viewer(app)
+	draw_model_menu(app)
 	app_update_terminal_focus(app)
 	return changed
 }

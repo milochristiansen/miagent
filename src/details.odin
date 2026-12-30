@@ -201,7 +201,7 @@ draw_details_overview :: proc(app: ^App, t: ^Conversation_Tab, list: ^ImDrawList
 	y += head_h
 
 	base := s.base_url
-	if len(base) == 0 do base = harness.DEFAULT_BASE_URL
+	if len(base) == 0 do base = "not configured"
 	ctx := "not configured"
 	if s.context_limit > 0 {
 		ctx = fmt.tprintf("%s / %s tokens", format_count(s.context_tokens), format_count(s.context_limit))
@@ -224,9 +224,15 @@ draw_details_overview :: proc(app: ^App, t: ^Conversation_Tab, list: ^ImDrawList
 	tool_bodies := fmt.tprintf("active %s · omitted %s",
 		data_size(int(s.tool_body_active_bytes)), data_size(int(s.tool_body_omitted_bytes)))
 
-	rows := [16][2]string{
+	provider := s.provider
+	if len(provider) == 0 do provider = "not selected"
+	model_text := s.model
+	if len(s.model_label) > 0 && s.model_label != s.model do model_text = fmt.tprintf("%s (%s)", s.model_label, s.model)
+	if len(model_text) == 0 do model_text = "not selected"
+	rows := [17][2]string{
 		{"Project", s.project_dir},
-		{"Model", s.model},
+		{"Provider", provider},
+		{"Model", model_text},
 		{"Endpoint", base},
 		{"API key", api},
 		{"Reasoning", reasoning},
