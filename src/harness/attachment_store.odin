@@ -99,7 +99,7 @@ attachment_store_has :: proc(store: ^Attachment_Store, id: string) -> bool {
 
 attachment_store_put :: proc(store: ^Attachment_Store, data: []byte) -> (id: string, err: string) {
 	id = attachment_blob_id(data)
-	if len(id) == 0 do return "", "hashing attachment"
+	if len(id) == 0 do return "", strings.clone("hashing attachment")
 	if attachment_store_has(store, id) do return id, ""
 
 	if !os.exists(store.dir) {
@@ -165,7 +165,7 @@ attachment_store_put :: proc(store: ^Attachment_Store, data: []byte) -> (id: str
 }
 
 attachment_store_get :: proc(store: ^Attachment_Store, id: string) -> (data: []byte, err: string) {
-	if !attachment_store_valid_id(id) do return nil, "invalid attachment blob id"
+	if !attachment_store_valid_id(id) do return nil, strings.clone("invalid attachment blob id")
 	path := attachment_store_path(store, id)
 	defer delete(path)
 	blob_data, rerr := os.read_entire_file(path, context.allocator)

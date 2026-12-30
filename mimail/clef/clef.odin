@@ -87,13 +87,13 @@ run :: proc(project_dir, state, questions: string, user_data: rawptr) -> (body, 
 	if len(cerr) > 0 do return "", cerr
 	defer credentials_destroy(&creds)
 	questions_value, perr := json.parse_string(questions)
-	if perr != nil do return "", "invalid Clef questions JSON"
+	if perr != nil do return "", strings.clone("invalid Clef questions JSON")
 	defer json.destroy_value(questions_value)
 	questions_obj, qok := questions_value.(json.Object)
-	if !qok do return "", "Clef questions must be a JSON object"
+	if !qok do return "", strings.clone("Clef questions must be a JSON object")
 	req := Request{model = model_name(), state = state, questions = questions_obj}
 	payload, jerr := json.marshal(req)
-	if jerr != nil do return "", "encoding Clef request failed"
+	if jerr != nil do return "", strings.clone("encoding Clef request failed")
 	defer delete(payload)
 	url := endpoint(creds.account_id)
 	defer delete(url)
@@ -105,10 +105,10 @@ run :: proc(project_dir, state, questions: string, user_data: rawptr) -> (body, 
 
 unwrap_response :: proc(body: string) -> (result_body, err: string) {
 	value, perr := json.parse_string(body)
-	if perr != nil do return "", "invalid Cloudflare response JSON"
+	if perr != nil do return "", strings.clone("invalid Cloudflare response JSON")
 	defer json.destroy_value(value)
 	root, ok := value.(json.Object)
-	if !ok do return "", "invalid Cloudflare response"
+	if !ok do return "", strings.clone("invalid Cloudflare response")
 	if success, sok := root["success"].(json.Boolean); sok && !bool(success) {
 		if errors, eok := root["errors"].(json.Array); eok && len(errors) > 0 {
 			if eo, oo := errors[0].(json.Object); oo {
@@ -117,12 +117,12 @@ unwrap_response :: proc(body: string) -> (result_body, err: string) {
 				}
 			}
 		}
-		return "", "Cloudflare request failed"
+		return "", strings.clone("Cloudflare request failed")
 	}
 	result_value, rok := root["result"]
-	if !rok do return "", "Cloudflare response has no result"
+	if !rok do return "", strings.clone("Cloudflare response has no result")
 	data, merr := json.marshal(result_value)
-	if merr != nil do return "", "encoding Cloudflare result failed"
+	if merr != nil do return "", strings.clone("encoding Cloudflare result failed")
 	defer delete(data)
 	return strings.clone(string(data)), ""
 }

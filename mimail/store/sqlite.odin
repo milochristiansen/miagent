@@ -48,7 +48,7 @@ take_error :: proc(err: cstring) -> string {
 
 db_open :: proc(path: string) -> (db: Db, err: string) {
 	cpath, cerr := strings.clone_to_cstring(path, context.temp_allocator)
-	if cerr != nil do return {}, "sqlite: could not encode path"
+	if cerr != nil do return {}, strings.clone("sqlite: could not encode path")
 	c_err: cstring
 	db.ptr = mm_open(cpath, &c_err)
 	if db.ptr == nil {
@@ -66,7 +66,7 @@ db_close :: proc(db: ^Db) {
 
 db_exec :: proc(db: Db, sql: string) -> string {
 	csql, err := strings.clone_to_cstring(sql, context.temp_allocator)
-	if err != nil do return "sqlite: could not encode SQL"
+	if err != nil do return strings.clone("sqlite: could not encode SQL")
 	c_err: cstring
 	rc := mm_exec(db.ptr, csql, &c_err)
 	message := take_error(c_err)
@@ -78,7 +78,7 @@ db_exec :: proc(db: Db, sql: string) -> string {
 
 stmt_prepare :: proc(db: Db, sql: string) -> (stmt: Stmt, err: string) {
 	csql, cerr := strings.clone_to_cstring(sql, context.temp_allocator)
-	if cerr != nil do return {}, "sqlite: could not encode SQL"
+	if cerr != nil do return {}, strings.clone("sqlite: could not encode SQL")
 	c_err: cstring
 	rc := mm_prepare(db.ptr, csql, &stmt.ptr, &c_err)
 	if rc != SQLITE_OK {

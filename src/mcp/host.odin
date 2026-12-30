@@ -550,7 +550,7 @@ host_handle_discover :: proc(h: ^Host, params: json.Value) -> (json.Value, strin
 	p: Discover_Params
 	if err := decode_params(params, &p); err != "" do return nil, err
 	defer discover_params_destroy(&p)
-	if len(p.project) == 0 do return nil, "project is required"
+	if len(p.project) == 0 do return nil, strings.clone("project is required")
 
 	servers := make([dynamic]Server_Config, 0, len(p.servers))
 	var_err := ""
@@ -793,8 +793,8 @@ host_handle_call :: proc(h: ^Host, params: json.Value) -> (json.Value, string) {
 	p: Call_Params
 	if err := decode_params(params, &p); err != "" do return nil, err
 	defer call_params_destroy(&p)
-	if len(p.project) == 0 do return nil, "project is required"
-	if len(p.name) == 0 do return nil, "tool name is required"
+	if len(p.project) == 0 do return nil, strings.clone("project is required")
+	if len(p.name) == 0 do return nil, strings.clone("tool name is required")
 
 	servers := make([dynamic]Server_Config, 0, len(p.servers))
 	for &w in p.servers {
